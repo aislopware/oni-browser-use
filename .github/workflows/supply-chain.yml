@@ -39,13 +39,13 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.100.0"
+          toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@v2
         with:
           key: supply-chain
       - name: Install cargo-deny and cargo-audit
         # Pinned; rust-cache keeps ~/.cargo/bin, so later runs skip the build.
-        run: cargo install --locked cargo-deny@0.22.0 cargo-audit@0.23.0
+        run: cargo install --locked cargo-deny@0.22.2 cargo-audit@0.23.0
       - name: cargo deny
         run: cargo deny check
       - name: cargo audit
