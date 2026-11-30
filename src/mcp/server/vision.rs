@@ -75,14 +75,76 @@ pub(crate) fn parse_size(size: &str) -> std::result::Result<ShotSize, ObuError> 
     })
 }
 
-/// The absolute path a capture is written to. Only `.png`: the bytes are a
-/// PNG whatever the name says.
-pub(crate) fn output_path(path: &str) -> std::result::Result<std::path::PathBuf, ObuError> {
-    if !path.to_ascii_lowercase().ends_with(".png") {
-        return Err(ObuError::Usage(format!(
-            "vision path must end in .png, got '{path}'"
-        )));
+/// An image format a capture is encoded in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShotFormat {
+    /// `Page.captureScreenshot`'s name for it.
+    pub cdp: &'static str,
+    pub mime_type: &'static str,
+    /// The file extension it is saved under.
+    pub ext: &'static str,
+}
+
+const PNG: ShotFormat = ShotFormat {
+    cdp: "png",
+    mime_type: "image/png",
+    ext: "png",
+};
+
+fn format_named(name: &str) -> Option<ShotFormat> {
+    match name.to_ascii_lowercase().as_str() {
+        "png" => Some(PNG),
+        "jpeg" | "jpg" => Some(ShotFormat {
+            cdp: "jpeg",
+            mime_type: "image/jpeg",
+            ext: "jpg",
+        }),
+        "webp" => Some(ShotFormat {
+            cdp: "webp",
+            mime_type: "image/webp",
+            ext: "webp",
+        }),
+        _ => None,
     }
+}
+
+/// The format of a capture: `format` when given, else the one `path` is
+/// named for, else PNG. A path named for another format than the one asked
+/// for is refused: the bytes would not be what the name says.
+pub(crate) fn shot_format(
+    format: Option<&str>,
+    path: Option<&str>,
+) -> std::result::Result<ShotFormat, ObuError> {
+    let asked = match format.filter(|f| !f.is_empty()) {
+        Some(name) => Some(format_named(name).ok_or_else(|| {
+            ObuError::Usage(format!(
+                "unknown vision format '{name}' (use png, jpeg, or webp)"
+            ))
+        })?),
+        None => None,
+    };
+    let Some(path) = path.filter(|p| !p.is_empty()) else {
+        return Ok(asked.unwrap_or(PNG));
+    };
+    let named = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .and_then(format_named);
+    match (asked, named) {
+        (Some(asked), Some(named)) if asked == named => Ok(asked),
+        (None, Some(named)) => Ok(named),
+        (Some(asked), _) => Err(ObuError::Usage(format!(
+            "vision path must end in .{} for format {}, got '{path}'",
+            asked.ext, asked.cdp
+        ))),
+        (None, None) => Err(ObuError::Usage(format!(
+            "vision path must end in .png, .jpg, .jpeg or .webp, got '{path}'"
+        ))),
+    }
+}
+
+/// The absolute path a capture is written to.
+pub(crate) fn output_path(path: &str) -> std::result::Result<std::path::PathBuf, ObuError> {
     std::path::absolute(path)
         .map_err(|e| ObuError::Usage(format!("vision path '{path}' is not usable: {e}")))
 }
@@ -98,10 +160,14 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
 /// text + image content blocks, the CLI prints `image_path`.
 pub struct VisionShot {
     pub text: String,
-    /// Base64 PNG to inline.
+    /// Base64 image data to inline.
     pub image: Option<String>,
-    /// PNG the handler already wrote to an artifact file (oversized
-    /// captures). Returned as a field, not only inside `text`: the CLI used
+    /// MIME type of the image (`image/png`, `image/jpeg`, `image/webp`).
+    pub mime_type: &'static str,
+    /// File extension for saving (`png`, `jpg`, `webp`).
+    pub ext: &'static str,
+    /// Image the handler already wrote to a file (oversized captures, or
+    /// one written to `path`). Returned as a field, not only inside `text`: the CLI used
     /// to see no image and print no `image_path` for exactly these.
     pub image_path: Option<String>,
     pub is_error: bool,
@@ -112,6 +178,8 @@ impl VisionShot {
         VisionShot {
             text,
             image: None,
+            mime_type: PNG.mime_type,
+            ext: PNG.ext,
             image_path: None,
             is_error: true,
         }
@@ -119,7 +187,7 @@ impl VisionShot {
 }
 
 /// Capture a screenshot of the current page and return it as an MCP image
-/// content block (base64 PNG).
+/// content block (base64 PNG/JPEG/WebP).
 ///
 /// This is the `vision` tool (decision D5) — a rare fallback for canvas
 /// content, exotic layouts, or when the structural model fails.
@@ -140,7 +208,7 @@ fn vision_response(id: Option<Value>, shot: VisionShot) -> Value {
         content.push(json!({
             "type": "image",
             "data": data,
-            "mimeType": "image/png"
+            "mimeType": shot.mime_type
         }));
     }
     let mut result = json!({ "content": content });
@@ -154,8 +222,8 @@ fn vision_response(id: Option<Value>, shot: VisionShot) -> Value {
     })
 }
 
-/// Screenshot (+ optional Set-of-Marks overlay) as a [`VisionShot`]. Shared
-/// by the MCP handler and the CLI.
+/// Screenshot (+ optional Set-of-Marks overlay, whole page, element crop,
+/// format/quality) as a [`VisionShot`]. Shared by the MCP handler and the CLI.
 pub async fn capture_vision(
     args: &Value,
     page: &mut Page,
@@ -167,10 +235,18 @@ pub async fn capture_vision(
         Some(size) if !size.is_empty() => Some(parse_size(size)?),
         _ => None,
     };
-    let path = match args.get("path").and_then(|p| p.as_str()) {
+    let path_arg = args.get("path").and_then(|p| p.as_str());
+    let format = shot_format(args.get("format").and_then(|f| f.as_str()), path_arg)?;
+    let quality = args
+        .get("quality")
+        .and_then(|q| q.as_u64())
+        .map(|q| q.clamp(1, 100));
+    let path = match path_arg {
         Some(path) if !path.is_empty() => Some(output_path(path)?),
         _ => None,
     };
+    let crop_ref = args.get("ref").and_then(|r| r.as_str()).unwrap_or("");
+    let crop_sel = args.get("selector").and_then(|s| s.as_str()).unwrap_or("");
     let url = args.get("url").and_then(|u| u.as_str()).unwrap_or("");
     // Same gate as act's pre-navigation: a person holding the page keeps
     // it, at its size as well as its address.
@@ -241,7 +317,30 @@ pub async fn capture_vision(
         note.push_str(" (the viewport did not reach the requested size)");
     }
 
+    let crop = if crop_ref.is_empty() && crop_sel.is_empty() {
+        None
+    } else {
+        match crop_rect(page, crop_ref, crop_sel).await {
+            Ok(Some(rect)) => Some(rect),
+            Ok(None) => {
+                let target = if crop_ref.is_empty() {
+                    crop_sel
+                } else {
+                    crop_ref
+                };
+                let e = ObuError::Usage(format!(
+                    "vision crop target not found or zero-sized ({target})"
+                ));
+                return give_up(page, size.is_some(), e).await;
+            }
+            Err(e) => return give_up(page, size.is_some(), e).await,
+        }
+    };
+
     if marks {
+        // Refresh the structural model right before painting badges so refs
+        // match the live DOM even if the page changed since the last capture.
+        let _ = page.recapture().await;
         // V14: Set-of-Marks. Paint numbered ref badges on
         // visible elements — the refs match the structural
         // model exactly, so a vision-capable agent can say
@@ -316,7 +415,10 @@ pub async fn capture_vision(
         }
     }
 
-    let mut capture = json!({ "format": "png" });
+    let mut capture = json!({ "format": format.cdp });
+    if let Some(q) = quality.filter(|_| format != PNG) {
+        capture["quality"] = json!(q);
+    }
     // The override sets the pixel ratio where the browser honors it. Where it
     // does not, the clip makes up the difference, so the PNG is the size
     // asked for on any display.
@@ -365,6 +467,20 @@ pub async fn capture_vision(
             }
             None => note.push_str(" (page size unreadable; captured the viewport)"),
         }
+    } else if let Some((x, y, width, height)) = crop {
+        let target = if crop_ref.is_empty() {
+            crop_sel
+        } else {
+            crop_ref
+        };
+        note.push_str(&format!(" (cropped to {target})"));
+        capture["captureBeyondViewport"] = json!(true);
+        capture["clip"] = json!({
+            "x": x, "y": y,
+            "width": width,
+            "height": height,
+            "scale": scale,
+        });
     } else if let Some(size) = size {
         // Always a clip: a browser that shows the page in a smaller window
         // captures only that window without one.
@@ -399,22 +515,72 @@ pub async fn capture_vision(
     match result {
         Ok(res) => {
             let data = res.get("data").and_then(|d| d.as_str()).unwrap_or("");
-            if let Some(size) = size.filter(|_| !full) {
+            if let Some(size) = size.filter(|_| !full && crop.is_none() && format == PNG) {
                 note.push_str(&size_mismatch(size, data));
             }
             let mut shot = match path {
-                Some(path) => shot_to_file(data, &note, &path),
-                None => shot_from_capture(data, &note),
+                Some(path) => shot_to_file(data, &note, &path, format),
+                None => shot_from_capture(data, &note, format),
             };
             if shot.is_error {
                 shot.text.push_str(&stuck);
             }
             Ok(shot)
         }
-        // Propagate Closed so serve() can self-heal.
+        // Propagate Closed and dead-tab errors so serve() can self-heal.
         Err(ObuError::Closed) => Err(ObuError::Closed),
+        Err(e) if super::is_dead_tab_error(&e) => Err(e),
         Err(e) => Ok(VisionShot::error(format!("\u{2717} error: {e}{stuck}"))),
     }
+}
+
+/// The element a capture is cropped to, scrolled into view, as a clip
+/// rectangle in document CSS pixels; `None` when it is missing or empty.
+async fn crop_rect(
+    page: &mut Page,
+    crop_ref: &str,
+    crop_sel: &str,
+) -> std::result::Result<Option<(f64, f64, f64, f64)>, ObuError> {
+    let measure = "el.scrollIntoView({block:'center',inline:'center',behavior:'instant'});\
+         const b=el.getBoundingClientRect();if(b.width<=0||b.height<=0)return null;\
+         return [Math.max(0,b.x+window.scrollX),Math.max(0,b.y+window.scrollY),b.width,b.height];";
+    let expr = if !crop_ref.is_empty() {
+        page.ensure_ref(crop_ref).await?;
+        let (sig, frame) = {
+            let el = page
+                .model()
+                .element(crop_ref)
+                .ok_or_else(|| ObuError::StaleRef(crop_ref.to_string()))?;
+            (el.raw.sig.clone(), el.raw.frame.clone())
+        };
+        if !frame.is_empty() {
+            return Err(ObuError::Usage(format!(
+                "vision crop: {crop_ref} is inside a frame; crop to an element of the main document"
+            )));
+        }
+        format!(
+            "((sig)=>{{{preamble}\
+             const all=deepAll(document,sel);const counts={{}};let el=null;\
+             for(const n of all){{const r=role(n);if(r==='hidden')continue;const nm=name(n,false);const key=r+'\\u0000'+nm;counts[key]=(counts[key]||0)+1;if('|'+r+'|'+nm+'|'+counts[key]===sig){{el=n;break;}}}}\
+             if(!el)return null;{measure}}})({sig})",
+            preamble = *crate::page::perception::JS_PREAMBLE,
+            sig = serde_json::to_string(&sig)?,
+        )
+    } else {
+        format!(
+            "((s)=>{{const el=document.querySelector(s);if(!el)return null;{measure}}})({})",
+            serde_json::to_string(crop_sel)?
+        )
+    };
+    let res = page
+        .cdp_ref()
+        .eval_isolated_with_timeout(&expr, true, false, std::time::Duration::from_secs(5))
+        .await?;
+    let rect = res.pointer("/result/value").and_then(Value::as_array);
+    Ok(rect.and_then(|r| {
+        let n = |i: usize| r.get(i).and_then(Value::as_f64);
+        Some((n(0)?, n(1)?, n(2)?, n(3)?))
+    }))
 }
 
 fn still_sized(e: &ObuError) -> String {
@@ -607,7 +773,7 @@ fn dips(css: f64, zoom: f64) -> f64 {
 
 /// Write a captured PNG where the caller asked for it. The image is not
 /// inlined as well: a caller that names a file wants the file.
-fn shot_to_file(data: &str, note: &str, path: &std::path::Path) -> VisionShot {
+fn shot_to_file(data: &str, note: &str, path: &std::path::Path, format: ShotFormat) -> VisionShot {
     let Some(bytes) = crate::cli::base64_decode(data).filter(|b| !b.is_empty()) else {
         return VisionShot::error("Screenshot returned no data.".into());
     };
@@ -616,7 +782,8 @@ fn shot_to_file(data: &str, note: &str, path: &std::path::Path) -> VisionShot {
     // The partial is a new file of this call's own, so nothing already there
     // is written through or removed.
     let partial = path.with_extension(format!(
-        "png.{}-{}.part",
+        "{}.{}-{}.part",
+        format.ext,
         std::process::id(),
         PARTIAL_SEQUENCE.fetch_add(1, Ordering::Relaxed)
     ));
@@ -646,6 +813,7 @@ fn shot_to_file(data: &str, note: &str, path: &std::path::Path) -> VisionShot {
         ));
     }
     let pixels = png_size(&bytes).map_or(String::new(), |(w, h)| format!("{w}x{h} px, "));
+
     VisionShot {
         text: format!(
             "screenshot{note} saved to {} ({pixels}{} KB)",
@@ -653,24 +821,26 @@ fn shot_to_file(data: &str, note: &str, path: &std::path::Path) -> VisionShot {
             bytes.len().div_ceil(1024)
         ),
         image: None,
+        mime_type: format.mime_type,
+        ext: format.ext,
         image_path: Some(path.display().to_string()),
         is_error: false,
     }
 }
 
-/// Inline a captured PNG, or offload it when oversized.
-fn shot_from_capture(data: &str, note: &str) -> VisionShot {
+/// Inline a capture, or offload it when oversized.
+fn shot_from_capture(data: &str, note: &str, format: ShotFormat) -> VisionShot {
     if data.is_empty() {
         return VisionShot::error("Screenshot returned no data.".into());
     }
     // H2: multi-MB screenshots (tall pages, 4K full-page) inline
     // through the single stdout writer backpressure the whole
     // server (stdin unread, signals unhandled, idle timer frozen)
-    // on a slow client. Offload big ones to a PNG artifact and
+    // on a slow client. Offload big ones to an image artifact and
     // return the path; vision-capable agents read the file.
     if data.len() > INLINE_LIMIT
         && let Some(bytes) = crate::cli::base64_decode(data)
-        && let Ok(path) = crate::artifacts::write_artifact_bytes(&bytes, "png")
+        && let Ok(path) = crate::artifacts::write_artifact_bytes(&bytes, format.ext)
     {
         return VisionShot {
             text: format!(
@@ -678,6 +848,8 @@ fn shot_from_capture(data: &str, note: &str) -> VisionShot {
                 bytes.len() / 1024
             ),
             image: None,
+            mime_type: format.mime_type,
+            ext: format.ext,
             image_path: Some(path),
             is_error: false,
         };
@@ -685,6 +857,8 @@ fn shot_from_capture(data: &str, note: &str) -> VisionShot {
     VisionShot {
         text: format!("screenshot{note}"),
         image: Some(data.to_string()),
+        mime_type: format.mime_type,
+        ext: format.ext,
         image_path: None,
         is_error: false,
     }
@@ -702,7 +876,7 @@ mod tests {
         // 1,000,000 base64 chars → 750,000 PNG-sized bytes, over the limit.
         let data = "AAAA".repeat(250_000);
         assert!(data.len() > INLINE_LIMIT);
-        let shot = shot_from_capture(&data, "");
+        let shot = shot_from_capture(&data, "", PNG);
         let path = shot.image_path.clone().expect("saved path returned");
         assert!(shot.image.is_none() && !shot.is_error);
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 750_000);
@@ -847,7 +1021,7 @@ mod tests {
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
         let dir = std::env::temp_dir().join(format!("obu-vision-test-{}", std::process::id()));
         let path = output_path(dir.join("nested/shot.png").to_str().unwrap()).unwrap();
-        let shot = shot_to_file(png, " (2 elements marked)", &path);
+        let shot = shot_to_file(png, " (2 elements marked)", &path, PNG);
         assert!(!shot.is_error && shot.image.is_none(), "{}", shot.text);
         assert_eq!(shot.image_path.as_deref(), path.to_str());
         assert_eq!(
@@ -862,13 +1036,20 @@ mod tests {
         let v = vision_response(Some(json!(1)), shot);
         assert_eq!(v["result"]["content"].as_array().unwrap().len(), 1);
 
-        assert!(shot_to_file("", "", &path).is_error);
-        assert!(output_path("shot.jpeg").is_err());
+        assert!(shot_to_file("", "", &path, PNG).is_error);
+        assert!(shot_format(None, Some("shot.txt")).is_err());
+        assert!(shot_format(Some("png"), Some("shot.jpg")).is_err());
+        assert_eq!(shot_format(None, Some("shot.JPEG")).unwrap().cdp, "jpeg");
+        assert_eq!(
+            shot_format(Some("webp"), Some("shot.webp")).unwrap().ext,
+            "webp"
+        );
+        assert_eq!(shot_format(None, None).unwrap(), PNG);
         assert!(output_path("relative/shot.PNG").unwrap().is_absolute());
         // A path that cannot be written is an error result, not a panic,
         // and leaves no partial file behind.
         let blocked = path.join("under-a-file.png");
-        assert!(shot_to_file(png, "", &blocked).is_error);
+        assert!(shot_to_file(png, "", &blocked, PNG).is_error);
         assert_eq!(std::fs::read_dir(dir.join("nested")).unwrap().count(), 1);
         // A symlink at the path is replaced; what it pointed at is untouched.
         #[cfg(unix)]
@@ -877,7 +1058,7 @@ mod tests {
             std::fs::write(&target, "keep").unwrap();
             let link = dir.join("nested/link.png");
             std::os::unix::fs::symlink(&target, &link).unwrap();
-            assert!(!shot_to_file(png, "", &link).is_error);
+            assert!(!shot_to_file(png, "", &link, PNG).is_error);
             assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
             assert_eq!(std::fs::read(&link).unwrap().len(), 68);
         }
@@ -888,7 +1069,7 @@ mod tests {
     fn small_and_failed_captures_keep_their_mcp_shape() {
         let v = vision_response(
             None,
-            shot_from_capture("iVBORw0KGgo=", " (3 elements marked)"),
+            shot_from_capture("iVBORw0KGgo=", " (3 elements marked)", PNG),
         );
         assert_eq!(
             v,
@@ -897,7 +1078,7 @@ mod tests {
                 {"type":"image","data":"iVBORw0KGgo=","mimeType":"image/png"}
             ]}})
         );
-        let v = vision_response(None, shot_from_capture("", ""));
+        let v = vision_response(None, shot_from_capture("", "", PNG));
         assert_eq!(
             v,
             json!({"jsonrpc":"2.0","id":null,"result":{"content":[

@@ -62,6 +62,7 @@ impl PageDelta {
             && self.rebound.is_empty()
             && !self.navigated
             && !self.title_changed
+            && !self.content_changed
     }
 }
 
@@ -859,8 +860,7 @@ impl LivePageModel {
         ));
         if d.title_changed && !d.navigated {
             out.push_str(&format!("title → \"{}\"\n", truncate(&d.title, 60)));
-        }
-        if !d.navigated && !self.title.is_empty() {
+        } else if !d.navigated && !self.title.is_empty() {
             out.push_str(&format!("title: {}\n", truncate(&self.title, 80)));
         }
         // Nothing was observed: no element list, and never "(no change)".
@@ -996,6 +996,15 @@ impl LivePageModel {
         }
         if d.is_empty() {
             out.push_str("(no change)\n");
+        } else if d.content_changed
+            && d.added.is_empty()
+            && d.removed.is_empty()
+            && d.changed.is_empty()
+            && d.rebound.is_empty()
+            && !d.navigated
+            && !d.title_changed
+        {
+            out.push_str("(page content updated; no actionable ref changes)\n");
         }
         out
     }
@@ -1014,6 +1023,21 @@ fn format_element(el: &PageElement) -> String {
         && el.raw.role == "textbox"
     {
         s.push_str(&format!(" [{t}]"));
+    }
+    // Surface current editable control values (masked for password inputs) so
+    // the agent can see pre-filled forms without spending a separate `act read`.
+    if let Some(v) = &el.raw.value {
+        let show_role = matches!(
+            el.raw.role.as_str(),
+            "textbox" | "searchbox" | "slider" | "spinbutton" | "color" | "date" | "time"
+        );
+        if show_role && !v.is_empty() && v != &el.raw.name {
+            if el.raw.element_type.as_deref() == Some("password") {
+                s.push_str(" val=\"••••\"");
+            } else {
+                s.push_str(&format!(" val=\"{}\"", truncate(v, 48)));
+            }
+        }
     }
     // #21: a select's options — the visible choices, their submitted values
     // (never visible as page text), and which one is active. Without this

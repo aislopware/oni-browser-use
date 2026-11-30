@@ -16,6 +16,9 @@ use crate::stealth::biometrics::{Rng, log_normal};
 
 /// Idle threshold in ms — start humming after this much inactivity.
 const IDLE_THRESHOLD_MS: u64 = 3000;
+/// Stop humming after 90s of total inactivity so Chrome's renderer & GPU
+/// compositor can go genuinely idle between agent tasks without closing Chrome.
+const IDLE_STOP_MS: u64 = 90_000;
 
 /// Spawn the hum background task. Returns a handle that should be aborted
 /// when the Page is dropped.
@@ -52,6 +55,10 @@ async fn hum_loop(
         // Check interval — don't spin.
         tokio::time::sleep(Duration::from_secs(2)).await;
 
+        if cdp.is_closed() {
+            break;
+        }
+
         // Pause during actions.
         if is_busy.load(Ordering::Relaxed) {
             continue;
@@ -72,29 +79,47 @@ async fn hum_loop(
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
         let elapsed = now.saturating_sub(last);
-        if elapsed < IDLE_THRESHOLD_MS {
+        if !(IDLE_THRESHOLD_MS..=IDLE_STOP_MS).contains(&elapsed) {
             continue;
         }
 
         cycle = cycle.wrapping_add(1);
-        if (cycle == 1 || cycle.is_multiple_of(12))
-            && let Some(dims) = cdp
-                .send(
-                    "Runtime.evaluate",
-                    Some(json!({
-                        "expression": "[window.innerWidth, window.innerHeight]",
-                        "returnByValue": true,
-                    })),
+        if cycle == 1 || cycle.is_multiple_of(12) {
+            match cdp
+                .eval_isolated_with_timeout(
+                    "[window.innerWidth, window.innerHeight]",
+                    true,
+                    false,
+                    Duration::from_secs(3),
                 )
                 .await
-                .ok()
-                .and_then(|r| {
-                    let arr = r.get("result")?.get("value")?.as_array()?;
-                    Some((arr[0].as_f64()?, arr[1].as_f64()?))
-                })
+            {
+                Ok(r) => {
+                    if let Some(arr) = r
+                        .get("result")
+                        .and_then(|v| v.get("value"))
+                        .and_then(|v| v.as_array())
+                        && let (Some(w), Some(h)) = (
+                            arr.first().and_then(|v| v.as_f64()),
+                            arr.get(1).and_then(|v| v.as_f64()),
+                        )
+                        && w >= 60.0
+                        && h >= 60.0
+                    {
+                        vw = w;
+                        vh = h;
+                    }
+                }
+                Err(crate::error::ObuError::Closed) => break,
+                Err(_) => {}
+            }
+        }
+
+        // Re-check busy/enabled after the await so hum never races an action
+        // that started while the viewport query was in flight.
+        if is_busy.load(Ordering::Relaxed) || !crate::realbrowser::hum_enabled() || cdp.is_closed()
         {
-            vw = dims.0;
-            vh = dims.1;
+            continue;
         }
 
         // The walk continues from where the last action left the pointer.
@@ -112,25 +137,24 @@ async fn hum_loop(
         }
         placed = true;
 
-        // Random walk: small jitter from current position. Guard the
-        // clamp bounds: a tiny viewport (<40px) would make min>max and
-        // panic-clamp, silently killing the hum task.
-        let jx = rng.range(-12, 12) as f64;
-        let jy = rng.range(-12, 12) as f64;
+        // Small jitter (±6px) keeps hover targets while producing realistic
+        // micro-drift. Guard the clamp bounds: a tiny viewport (<40px) would
+        // make min>max and panic-clamp, silently killing the hum task.
+        let jx = rng.range(-6, 6) as f64;
+        let jy = rng.range(-6, 6) as f64;
         let xmax = (vw - 20.0).max(21.0);
         let ymax = (vh - 20.0).max(21.0);
         // Whole pixels, as a mouse reports them; a walk that lands on the
         // pixel it left sends nothing.
         let new_x = (mx + jx).clamp(20.0, xmax).round();
         let new_y = (my + jy).clamp(20.0, ymax).round();
-        let last = *last_mouse.lock().unwrap_or_else(|e| e.into_inner());
-        if last != Some((new_x, new_y)) {
+        if known != Some((new_x, new_y)) {
             // movementX/movementY deltas — PerimeterX/HUMAN tracks these.
-            let (dmx, dmy) = last
+            let (dmx, dmy) = known
                 .map(|(lx, ly)| ((new_x - lx).round() as i64, (new_y - ly).round() as i64))
                 .unwrap_or((jx as i64, jy as i64));
-            let _ = cdp
-                .send(
+            match cdp
+                .send_with_timeout(
                     "Input.dispatchMouseEvent",
                     Some(json!({
                         "type": "mouseMoved",
@@ -139,12 +163,20 @@ async fn hum_loop(
                         "movementX": dmx,
                         "movementY": dmy,
                     })),
+                    Duration::from_secs(3),
                 )
-                .await;
-            *last_mouse.lock().unwrap_or_else(|e| e.into_inner()) = Some((new_x, new_y));
+                .await
+            {
+                // An action that started meanwhile owns the pointer now.
+                Ok(_) if !is_busy.load(Ordering::Relaxed) => {
+                    *last_mouse.lock().unwrap_or_else(|e| e.into_inner()) = Some((new_x, new_y));
+                    mx = new_x;
+                    my = new_y;
+                }
+                Err(crate::error::ObuError::Closed) => break,
+                _ => {}
+            }
         }
-        mx = new_x;
-        my = new_y;
 
         // Next hum (log-normal from persistent profile — same fidgeting pattern every session).
         let interval = log_normal(&mut rng, crate::knowledge::BEHAVIOR.hum_interval_ms, 0.5);

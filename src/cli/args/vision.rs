@@ -1,4 +1,5 @@
-//! The `vision` command parser — `[url] [--marks] [--full] [--size WxH[@scale]] [--out file.png]`.
+//! The `vision` command parser — `[url] [--marks] [--full] [--size WxH[@scale]] [--out file]
+//! [--format png|jpeg|webp] [--quality N] [--ref eN | --selector CSS]`.
 
 use crate::error::{ObuError, Result};
 use serde_json::{Value, json};
@@ -18,6 +19,16 @@ pub(crate) fn parse_vision_args(args: &[String]) -> Result<Value> {
             "--full" => parsed["full"] = json!(true),
             "--size" => parsed["size"] = json!(value("--size")?),
             "--out" => parsed["path"] = json!(from_here(&value("--out")?)),
+            "--format" => parsed["format"] = json!(value("--format")?),
+            "--quality" => {
+                let q = value("--quality")?;
+                let q: u64 = q.parse().map_err(|_| {
+                    ObuError::Usage(format!("--quality must be an integer 1-100, got '{q}'"))
+                })?;
+                parsed["quality"] = json!(q);
+            }
+            "--ref" => parsed["ref"] = json!(value("--ref")?),
+            "--selector" => parsed["selector"] = json!(value("--selector")?),
             s if s.starts_with("--") => {
                 return Err(ObuError::Usage(format!(
                     "unknown flag {s} for vision — see 'obu help vision'"
@@ -26,7 +37,7 @@ pub(crate) fn parse_vision_args(args: &[String]) -> Result<Value> {
             s if parsed.get("url").is_none() => parsed["url"] = json!(s),
             s => {
                 return Err(ObuError::Usage(format!(
-                    "unexpected argument '{s}' for vision — obu vision [url] [--marks] [--full] [--size WxH[@scale]] [--out file.png]"
+                    "unexpected argument '{s}' for vision — obu vision [url] [--marks] [--full] [--size WxH[@scale]] [--out file] [--format F] [--quality N] [--ref eN | --selector CSS]"
                 )));
             }
         }

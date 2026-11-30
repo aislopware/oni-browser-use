@@ -396,7 +396,7 @@ mod tests {
     fn event(method: &str, params: Value) -> CdpEvent {
         CdpEvent {
             method: method.into(),
-            params,
+            params: params.into(),
             session_id: None,
         }
     }
