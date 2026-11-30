@@ -117,17 +117,6 @@ impl Default for MouseClickOpts {
     }
 }
 
-/// Dispatch a human-like mouse move from a random start point to `target`.
-/// Returns the final position after bezier path + overshoot correction.
-#[allow(dead_code)]
-pub(super) async fn dispatch_mouse_move(
-    cdp: &CdpSession,
-    target: (f64, f64),
-    last_mouse: &Arc<std::sync::Mutex<Option<(f64, f64)>>>,
-) -> Result<(f64, f64)> {
-    dispatch_mouse_move_bounded(cdp, target, last_mouse, None, &mut false).await
-}
-
 pub(super) async fn dispatch_mouse_move_bounded(
     cdp: &CdpSession,
     target: (f64, f64),

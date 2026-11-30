@@ -19,19 +19,21 @@ Upstream 4.9.0, merged.
 - `vision` encodes `jpeg` and `webp` as well as PNG (`format`, `quality`), and crops to one element of the main document (`ref` or `selector`). A `path` ending in `.jpg`, `.jpeg` or `.webp` picks the format; a `format` the extension contradicts is refused.
 
 ### Changed
-- The `act` and `run` tool descriptions are rewritten upstream, and the run step schema loses its per-field descriptions; the `then`/`else`/`steps` arrays keep their `items` schema. The MCP instructions say `path=` saves the image.
+- The `act` and `run` tool descriptions follow upstream's shorter text, with the new parameters; the fork keeps the control-flow syntax of `run`, the step `condition` description and the `act` notes on partial effects and quiet clicks (the HTTP-status note lives in the MCP instructions). The other run step fields lose their descriptions; `then`/`else`/`steps` keep their `items` schema. The MCP instructions say `path=` saves the image.
 - Mouse tremor before a click happens only on an element target and the press lands on its last point; a coordinate click stays exact.
 - Upload accepts `label` addressing.
-- Background Chrome services no page can see (optimization hints and their model downloads, Translate UI, NTP feed) are turned off.
+- Background Chrome services no page can see (optimization hints and their model downloads, Translate UI, NTP feed) are turned off, and Chrome starts with `--no-default-browser-check`, `--disable-default-apps`, `--disable-domain-reliability` and `--disable-breakpad`.
+- Upstream's stealth refinements: `chrome.csi`/`loadTimes` derive from `performance.timeOrigin`; `Notification.permission` stays `denied` on opaque origins; `navigator.connection` and `navigator.scheduling` getters check their receiver; `languages` is frozen; the WebRTC proxy filter covers `localDescription`, `raddr` and `c=` lines; fake media devices are built from `MediaDeviceInfo.prototype`; WebGL `getParameter`/`getExtension`/`getShaderPrecisionFormat` coerce their arguments and honour a lost context.
 - Rust 1.100.1, cargo-deny 0.22.2, ipnet 2.12.3.
 
 ### Fixed
 - The outerWidth mask applies to the top window only and reads the receiver's own `innerWidth`.
 - Read-only state reads in the page capture report ARIA `aria-disabled` and the `switch` role.
 - Idle hum stops after 90 s without an action, never races an action that started during its viewport read, and stops when the page closes.
-- Knowledge and backup files are written through a temporary file and renamed into place; doctor flags a symlinked login store.
+- Update backups are written through a temporary file and renamed into place; doctor flags a symlinked login store.
+- A `run` vision step saves a JPEG or WebP capture under its own extension.
 
-Left out on purpose: `--disable-popup-blocking` (detectors read it), the page-side console hook (obu reads Chrome's own console record), and turning off MediaRouter, which pages see through the Presentation and Remote Playback APIs.
+Left out on purpose: `--disable-popup-blocking` (detectors read it), `--disable-component-update` (Linux Chrome gets Widevine through the component updater, and pages read its absence), the page-side console hook (obu reads Chrome's own console record), and turning off MediaRouter, which pages see through the Presentation and Remote Playback APIs.
 
 ## [4.12.0] - 2026-11-28
 

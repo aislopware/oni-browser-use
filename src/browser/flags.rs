@@ -15,7 +15,9 @@ const STEALTH_FLAGS: &[&str] = &[
     "--disable-default-apps",
     "--disable-domain-reliability",
     "--disable-breakpad",
-    "--disable-component-update",
+    // No --disable-component-update: Linux Chrome gets Widevine through the
+    // component updater, and a profile without it fails
+    // requestMediaKeySystemAccess('com.widevine.alpha'), which pages read.
     // (v3.9.12) --disable-blink-features=AutomationControlled REMOVED: on
     // Chrome 151 it is a no-op for navigator.webdriver unless the browser is
     // launched with --enable-automation (we never pass it) — verified

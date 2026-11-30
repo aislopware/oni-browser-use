@@ -98,15 +98,13 @@ impl Page {
             .is_ok();
         // UA override: only needed in headless mode where the UA contains
         // "HeadlessChrome". In headful mode (Xvfb or native), the real UA
-        // is already correct. Read the real UA + platform (+ high-entropy
-        // userAgentData when headless), and replace just "HeadlessChrome"
-        // while preserving Chrome's own GREASE brand and versions verbatim.
-        let ua_info = cdp.eval_isolated_with_timeout(
-            "(async()=>{let md=null;try{if(navigator.userAgent.includes('HeadlessChrome')&&navigator.userAgentData&&navigator.userAgentData.getHighEntropyValues){const h=await navigator.userAgentData.getHighEntropyValues(['architecture','bitness','fullVersionList','model','platform','platformVersion','wow64']);md={brands:navigator.userAgentData.brands,fullVersionList:h.fullVersionList,platform:h.platform,platformVersion:h.platformVersion,architecture:h.architecture,model:h.model,mobile:navigator.userAgentData.mobile,bitness:h.bitness,wow64:h.wow64};}}catch(e){}return JSON.stringify({ua:navigator.userAgent,plt:navigator.platform,wd:navigator.webdriver,href:location.href,md});})()",
-            true,
-            true,
-            Duration::from_secs(5),
-        ).await.ok()
+        // is already correct. Read the real UA + platform, and if headless,
+        // replace just "HeadlessChrome" with "Chrome" — preserving the real
+        // Chrome version and OS. This is a CDP-level override, not JS.
+        let ua_info = cdp.send("Runtime.evaluate", Some(serde_json::json!({
+            "expression": "JSON.stringify({ua:navigator.userAgent,plt:navigator.platform,wd:navigator.webdriver,href:location.href})",
+            "returnByValue": true,
+        }))).await.ok()
             .and_then(|r| r.get("result").and_then(|r| r.get("value")).and_then(|v| v.as_str()).map(String::from))
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
         let initial_href = ua_info

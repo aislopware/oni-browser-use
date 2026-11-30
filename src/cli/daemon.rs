@@ -401,9 +401,10 @@ pub async fn run_daemon() -> Result<()> {
                                     p.set_knowledge(knowledge.clone());
                                 }
                                 if let Some(ref bc) = block_classes
-                                    && let Some(ref mut p) = page {
-                                        let _ = p.set_block_classes(bc).await;
-                                    }
+                                    && let Some(ref mut p) = page
+                                {
+                                    let _ = p.set_block_classes(bc).await;
+                                }
                                 let p = page.as_mut().unwrap();
                                 if !crate::mcp::server::retry_safe(tool, &args) {
                                     json!({"ok":false,"error":"Browser connection lost mid-action; outcome UNKNOWN. Chrome restarted. Inspect the destination before repeating the action."})

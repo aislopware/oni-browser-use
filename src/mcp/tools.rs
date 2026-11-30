@@ -69,7 +69,7 @@ pub fn all_tools() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: "act",
-            description: "Interact; returns verified verdict + delta (navigate adds refs + content preview). Prefer ref > text/label > selector; click x,y overrides targets. Refs self-heal on-page; refresh after nav/tab switch. Ambiguity returns candidate refs (pick ref/selector/nth). Popups keep opener active; switch-tab by returned ID.\nActions — Nav: navigate(url,block?), back, forward, reload. Input: click(button/double/modifiers?), drag(to_ref|to_selector|to_x+to_y), check/uncheck, type(append?, press=Enter), clear, select(option), press(key/chord), fill(multi-field + submit?), hover, scroll(dx/dy/direction/target?), upload(ref|selector|label + text|paths). Wait/Inspect: wait(condition + text|selector|js), read(format=json?), dialog(arm expect=), eval(js, top-level await ok; ref|selector binds el). Data/Files: extract, paginate, collect, download(body:true for <=32MiB HTTP), pdf. Compose: batch(steps incl. see/extract/state; optional:true continues; slim inherits).\nurl= (+block?) navigates first (except download/collect/state). Plans validate before effects (<=1000 steps, depth <=32). trusted:false = untrusted fallback; degraded:true = unknown outcome — inspect before retrying mutations.",
+            description: "Interact; returns verified verdict + delta (navigate adds refs + content preview). Prefer ref > text/label > selector; click x,y overrides targets. Refs self-heal on-page; refresh after nav/tab switch. Ambiguity returns candidate refs (pick ref/selector/nth). Popups keep opener active; switch-tab by returned ID.\nActions — Nav: navigate(url,block?), back, forward, reload. Input: click(button/double/modifiers?), drag(to_ref|to_selector|to_x+to_y), check/uncheck, type(replaces+verifies, append?; press=Enter submits once), clear, select(option), press(key/chord; targeted focuses first), fill(multi-field + submit?), hover, scroll(dx/dy/direction/target?), upload(ref|selector|label + text|paths). Wait/Inspect: wait(condition + text|selector|js), read(format=json?), dialog(arm expect=), eval(js, top-level await ok; ref|selector binds el). Data/Files: extract, paginate, collect, download(body:true for <=32MiB HTTP), pdf. Compose: batch(steps incl. see/extract/state; optional:true continues; slim inherits).\nurl= (+block?) navigates first (except download/collect/state). Plans validate before effects (<=1000 steps, depth <=32); runtime failures keep prior effects. trusted:false = untrusted fallback; degraded:true = unknown outcome — inspect before retrying mutations. Quiet clicks never replay.",
             input_schema: json!({
                 "type": "object",
                 "required": ["action"],
@@ -231,7 +231,7 @@ pub fn all_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "run",
-            description: "Multi-step browser plans in ONE call with if/while, wait+else, save_as/{{var}} interpolation, inline see/extract/state, and JSON receipts. Steps reuse act/see/state fields (fill/eval/url/block included) + optional:true. Validated statically (<=1000 steps, depth <=32); runtime errors halt keeping prior effects. slim inherits; reads/errors stay full.",
+            description: "Multi-step browser plans in ONE call with if/while, wait+else, save_as/{{var}} interpolation, inline see/extract/state, and JSON receipts. Steps reuse act/see/state fields (fill/eval/url/block included) + optional:true. Control flow: {action:\"if\",condition,text|selector|js,then:[...],else:[...]}, {action:\"while\",condition,text|selector|js,steps:[...],max:10} (exit test required; max 0-100), or wait+else (runs else on timeout). Validated statically (<=1000 steps, depth <=32); runtime errors halt keeping prior effects. slim inherits; reads/errors stay full.",
             input_schema: json!({
                 "type": "object",
                 "required": ["steps"],
@@ -248,7 +248,7 @@ pub fn all_tools() -> Vec<ToolDef> {
                                 "action": {"type": "string", "enum": run_step_actions()},
                                 "optional": {"type": "boolean"},
                                 "save_as": {"type": "string", "description": "Save step output as {{var}} for later steps."},
-                                "condition": {"type": "string"},
+                                "condition": {"type": "string", "description": "Same as act wait; js= expression, selector= CSS, text= text/title/url."},
                                 "then": {"type": "array", "items": {"type": "object"}},
                                 "else": {"type": "array", "items": {"type": "object"}},
                                 "steps": {"type": "array", "items": {"type": "object"}},

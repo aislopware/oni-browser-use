@@ -600,7 +600,7 @@ async fn execute_step(
                     let saved = match shot.image {
                         Some(data) => {
                             let bytes = crate::cli::base64_decode(&data).unwrap_or_default();
-                            let file = crate::artifacts::write_artifact_bytes(&bytes, "png")?;
+                            let file = crate::artifacts::write_artifact_bytes(&bytes, shot.ext)?;
                             format!("{} saved to {file}", shot.text)
                         }
                         None => shot.text,
