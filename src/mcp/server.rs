@@ -49,8 +49,25 @@ pub(crate) use proto::{append_notices, json_response};
 pub use run::handle_run;
 pub use see::{handle_see, handle_see_tool};
 pub use state::handle_state;
+pub(crate) use validate::{
+    act as validate_act, run as validate_run, see as validate_see, state as validate_state,
+    vision as validate_vision,
+};
 pub(crate) use vision::capture_vision;
 pub use vision::handle_vision;
+
+/// True when a CDP error indicates the attached tab was closed/detached
+/// externally while the browser itself is still alive. Shared by `proto`,
+/// `serve`, `act batch`, `run`, and the CLI daemon so dead-tab recovery
+/// triggers uniformly instead of wedging on a closed target.
+pub(crate) fn is_dead_tab_error(e: &crate::error::ObuError) -> bool {
+    let msg = e.to_string();
+    msg.contains("Target closed")
+        || msg.contains("No target with given id")
+        || msg.contains("Session closed")
+        || msg.contains("Target.detachedFromTarget")
+        || msg.contains("Session with given id not found")
+}
 
 /// Default protocol version for legacy clients that don't negotiate.
 const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -78,7 +95,7 @@ const SUPPORTED_VERSIONS: &[&str] = &[
 /// flailing at a surface they had to reverse-engineer from five schemas
 /// (the pi package now also bundles the same guidance as a skill). It is
 /// deliberately compact: it is paid for once per session, in every client.
-const INSTRUCTIONS: &str = "Stealth Chromium driver with 5 tools: act (interact), see (read/extract), state (tabs/cookies/storage/sessions/block), run (branching/looping plans), vision (screenshots, last resort; path= saves the PNG, size= sets the viewport, full= the whole page).\nFAST PATTERNS (collapse round-trips): (1) Read or scrape a URL in ONE call with see(url=..., mode=\"content\" | extract=\"auto\", format=\"json\", block=\"images,fonts\"). (2) Interactive task: act(navigate) returns refs + content preview; act by ref/text/label/selector directly; every action returns a verified verdict + delta so a follow-up see is rarely needed. (3) Multi-field forms: act(fill, fields=[...], submit=...) in one call; type+press=\"Enter\" submits search bars. (4) Straight sequences: act(batch, slim=true); branching/loops/JSON receipts: run(steps=[...]). (5) Arm act(dialog, expect=...) BEFORE clicking triggers that open confirm()/prompt(). (6) Inspect APIs with see(logs=\"xhr\", format=\"json\"); check HTTP/console errors with see(logs=\"network\"|\"console\", format=\"json\").\nCONTRACTS: Refs self-heal within a page; refresh after navigation or tab switch. Pick ONE read kind per see call (never mix extract= with mode/logs/find/scope). Large payloads offload to {artifact,bytes,next_offset:0} — page via see(artifact=..., items=true for JSON arrays). Navigation errors include exact HTTP status (e.g. HTTP 429 + Retry-After) and current page state; non-empty 4xx/5xx pages attach an http: notice. Never blind-retry a submit or mutation with degraded:true — inspect destination first.";
+const INSTRUCTIONS: &str = "Stealth Chromium driver with 5 tools: act (interact), see (read/extract), state (tabs/cookies/storage/sessions/block), run (branching/looping plans), vision (screenshots, last resort; path= saves the image, size= sets the viewport, full= the whole page).\nFAST PATTERNS (collapse round-trips): (1) Read or scrape a URL in ONE call with see(url=..., mode=\"content\" | extract=\"auto\", format=\"json\", block=\"images,fonts\"). (2) Interactive task: act(navigate) returns refs + content preview; act by ref/text/label/selector directly; every action returns a verified verdict + delta so a follow-up see is rarely needed. (3) Multi-field forms: act(fill, fields=[...], submit=...) in one call; type+press=\"Enter\" submits search bars. (4) Straight sequences: act(batch, slim=true); branching/loops/JSON receipts: run(steps=[...]). (5) Arm act(dialog, expect=...) BEFORE clicking triggers that open confirm()/prompt(). (6) Inspect APIs with see(logs=\"xhr\", format=\"json\"); check HTTP/console errors with see(logs=\"network\"|\"console\", format=\"json\").\nCONTRACTS: Refs self-heal within a page; refresh after navigation or tab switch. Pick ONE read kind per see call (never mix extract= with mode/logs/find/scope). Large payloads offload to {artifact,bytes,next_offset:0} — page via see(artifact=..., items=true for JSON arrays). Navigation errors include exact HTTP status (e.g. HTTP 429 + Retry-After) and current page state; non-empty 4xx/5xx pages attach an http: notice. Never blind-retry a submit or mutation with degraded:true — inspect destination first.";
 
 /// Added for a session attached to the user's own running browser. The tab
 /// list it reads holds their tabs next to its own, and nothing else on the

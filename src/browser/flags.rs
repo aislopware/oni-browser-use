@@ -11,6 +11,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const STEALTH_FLAGS: &[&str] = &[
     "--disable-extensions",
     "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-default-apps",
+    "--disable-domain-reliability",
+    "--disable-breakpad",
+    // No --disable-component-update: Linux Chrome gets Widevine through the
+    // component updater, and a profile without it fails
+    // requestMediaKeySystemAccess('com.widevine.alpha'), which pages read.
     // (v3.9.12) --disable-blink-features=AutomationControlled REMOVED: on
     // Chrome 151 it is a no-op for navigator.webdriver unless the browser is
     // launched with --enable-automation (we never pass it) — verified
@@ -24,9 +31,12 @@ const STEALTH_FLAGS: &[&str] = &[
     // window.open without a click that returns a window), and detectors do.
     // A click the driver sends carries a user gesture, so the popups of
     // OAuth and payment flows still open.
-    // Download PDFs instead of opening in Chrome's viewer.
-    // Without this, PDF URLs open inline and can't be captured as downloads.
-    "--disable-features=PdfPlugin",
+    // Download PDFs instead of opening in Chrome's viewer, and turn off
+    // background services no page can see (optimization hints and their
+    // model downloads, Translate UI, NTP feed) to cut idle RAM and disk
+    // churn. MediaRouter stays on: the Presentation and Remote Playback
+    // APIs expose it to pages.
+    "--disable-features=PdfPlugin,OptimizationHints,OptimizationGuideModelDownloading,Translate,InterestFeedContentSuggestions",
     // S17: force WebRTC to only use proxied UDP — prevents ICE candidate
     // leaks of the real IP when a proxy is active. No effect without proxy.
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
@@ -917,20 +927,33 @@ mod launch_flag_tests {
             proxy: None,
             extra: &extra,
         });
-        for args in [agent, real] {
-            let lists = |key: &str| -> Vec<String> {
-                args.iter()
-                    .filter(|a| a.starts_with(key))
-                    .cloned()
-                    .collect()
-            };
-            assert_eq!(
-                lists("--disable-features"),
-                vec!["--disable-features=PdfPlugin,Translate,Bar"],
-                "{args:?}"
-            );
-            assert_eq!(lists("--enable-features"), vec!["--enable-features=Foo"]);
-        }
+        let lists = |args: &[String], key: &str| -> Vec<String> {
+            args.iter()
+                .filter(|a| a.starts_with(key))
+                .cloned()
+                .collect()
+        };
+        let agent_disable = lists(&agent, "--disable-features");
+        assert_eq!(agent_disable.len(), 1, "{agent:?}");
+        assert!(agent_disable[0].starts_with("--disable-features=PdfPlugin,"));
+        assert!(agent_disable[0].contains(",Translate,"));
+        assert!(agent_disable[0].ends_with(",Bar"));
+        // PdfPlugin was in both builtin and user list — must appear only once.
+        assert_eq!(agent_disable[0].matches("PdfPlugin").count(), 1);
+        assert_eq!(
+            lists(&agent, "--enable-features"),
+            vec!["--enable-features=Foo"]
+        );
+
+        assert_eq!(
+            lists(&real, "--disable-features"),
+            vec!["--disable-features=PdfPlugin,Translate,Bar"],
+            "{real:?}"
+        );
+        assert_eq!(
+            lists(&real, "--enable-features"),
+            vec!["--enable-features=Foo"]
+        );
     }
 
     #[test]

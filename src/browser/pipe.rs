@@ -34,6 +34,10 @@ impl Browser {
                     if !startup_exit {
                         break;
                     }
+                    if platform::termination_requested() {
+                        eprintln!("[obu] termination signal received — not retrying the launch");
+                        break;
+                    }
                     if attempt == 0 {
                         eprintln!(
                             "[obu] sandboxed Chrome died at startup (root or restricted container?) — retrying with --no-sandbox"
@@ -91,6 +95,10 @@ impl Browser {
                     return Ok((browser, client));
                 }
                 None => {
+                    if i + 1 < stages.len() && platform::termination_requested() {
+                        eprintln!("[obu] termination signal received — not relaunching for WebGL");
+                        return Ok((browser, client));
+                    }
                     if i + 1 < stages.len() {
                         let next = stages[i + 1];
                         if next == *stage {
@@ -147,18 +155,29 @@ impl Browser {
             eprintln!("[obu] using proxy: {}", spec.display);
         }
         let chrome_path = find_chrome()?;
+        if super::launch::is_flatpak_browser(&chrome_path) {
+            return Err(ObuError::Other(
+                "pipe transport (--remote-debugging-pipe) is not supported for Flatpak browsers (Flatpak portals do not forward fds 3/4) — unset OBU_TRANSPORT or set OBU_TRANSPORT=ws".into(),
+            ));
+        }
         let extra = super::compat::agent_extra_flags()?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let (profile, xvfb) = {
+            let prof_task =
+                tokio::task::spawn_blocking(crate::session_profile::SessionProfile::create);
+            let xvfb_task = tokio::task::spawn_blocking(|| VirtualDisplay::start().ok());
+            let (prof_res, xvfb_res) = tokio::join!(prof_task, xvfb_task);
+            let profile =
+                prof_res.map_err(|e| ObuError::Other(format!("profile setup join: {e}")))??;
+            let xvfb = xvfb_res.ok().flatten();
+            (profile, xvfb)
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let profile = crate::session_profile::SessionProfile::create()?;
         let user_data_dir = profile.dir().to_path_buf();
-        let disk_cache_dir = if !super::launch::is_flatpak_browser(&chrome_path) {
-            profile.http_cache_dir().map(std::path::Path::to_path_buf)
-        } else {
-            None
-        };
+        let disk_cache_dir = profile.http_cache_dir().map(std::path::Path::to_path_buf);
         font_audit();
 
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        let xvfb = VirtualDisplay::start().ok();
         #[cfg(any(target_os = "linux", target_os = "android"))]
         if xvfb.is_none() {
             eprintln!(
@@ -204,17 +223,32 @@ impl Browser {
             pipe::pipe().map_err(|e| ObuError::Other(format!("pipe create: {e}")))?;
 
         // Child-side ends: blocking fds (Chrome does blocking IO on 3/4).
-        let child_read_fd = out_rx
-            .into_blocking_fd()
-            .map_err(|e| ObuError::Other(format!("pipe fd: {e}")))?;
-        let child_write_fd = in_tx
-            .into_blocking_fd()
-            .map_err(|e| ObuError::Other(format!("pipe fd: {e}")))?;
-        if child_read_fd.as_raw_fd() <= 4 || child_write_fd.as_raw_fd() <= 4 {
-            return Err(ObuError::Other(
-                "pipe fds collided with stdio — unset OBU_TRANSPORT (the MCP defaults to WebSocket) or set OBU_TRANSPORT=ws to force it".into(),
-            ));
-        }
+        // If either fd landed in 0..=4 (e.g. closed stdin/stdout), relocate it
+        // above 4 with F_DUPFD_CLOEXEC so pre_exec dup2(..., 3/4) cannot collide.
+        let relocate_above_4 = |fd: std::os::fd::OwnedFd| -> Result<std::os::fd::OwnedFd> {
+            use std::os::fd::FromRawFd;
+            if fd.as_raw_fd() > 4 {
+                return Ok(fd);
+            }
+            let moved = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 5) };
+            if moved < 0 {
+                return Err(ObuError::Other(format!(
+                    "pipe fd relocate: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(moved) })
+        };
+        let child_read_fd = relocate_above_4(
+            out_rx
+                .into_blocking_fd()
+                .map_err(|e| ObuError::Other(format!("pipe fd: {e}")))?,
+        )?;
+        let child_write_fd = relocate_above_4(
+            in_tx
+                .into_blocking_fd()
+                .map_err(|e| ObuError::Other(format!("pipe fd: {e}")))?,
+        )?;
 
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let mode_str = if headful {

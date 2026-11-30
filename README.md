@@ -54,11 +54,11 @@ obu stop
 
 | Tool | What it does |
 |---|---|
-| `act` | Navigate, click, type, fill, scroll, upload, download |
+| `act` | Navigate, click, drag, check, type, fill, scroll, upload, download |
 | `see` | Read the page: interactive elements, Markdown, outline, extracted records |
 | `state` | Tabs, cookies, storage, saved sessions, resource blocking |
 | `run` | A plan of reads and actions with branches and loops, in one call |
-| `vision` | Screenshot, inline or to a file, of the viewport, a sized viewport or the whole page; optionally marked with element refs |
+| `vision` | Screenshot (PNG, JPEG or WebP), inline or to a file, of the viewport, a sized viewport, the whole page or one element; optionally marked with element refs |
 
 ## Your own browser
 
