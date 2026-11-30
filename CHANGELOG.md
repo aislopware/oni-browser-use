@@ -8,6 +8,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Upstream 4.9.0, merged.
+
+### Added
+- `act drag` drags from one element (ref, selector, text, label or coordinates) to another (`to_ref`, `to_selector`, `to_text`, `to_label`, `to_x`/`to_y`), with a held button and pressure through the whole move.
+- `act check` and `act uncheck` set a checkbox or switch to the state asked for, and do nothing when it is already there.
+- Clicks take `button` (left, right, middle), `double` or `click_count`, and `modifiers`. `act scroll` takes a `direction` and can scroll an element into view.
+- `act wait` waits for `element-gone`, `selector-gone`, `text-gone` and `url-change`; `block` takes `all` and `none`.
+- `run` steps save their output with `save_as` and read it back as `{{var}}`; plans may use top-level `await`.
+- `vision` encodes `jpeg` and `webp` as well as PNG (`format`, `quality`), and crops to one element of the main document (`ref` or `selector`). A `path` ending in `.jpg`, `.jpeg` or `.webp` picks the format; a `format` the extension contradicts is refused.
+
+### Changed
+- The `act` and `run` tool descriptions are rewritten upstream, and the run step schema loses its per-field descriptions; the `then`/`else`/`steps` arrays keep their `items` schema. The MCP instructions say `path=` saves the image.
+- Mouse tremor before a click happens only on an element target and the press lands on its last point; a coordinate click stays exact.
+- Upload accepts `label` addressing.
+- Background Chrome services no page can see (optimization hints and their model downloads, Translate UI, NTP feed) are turned off.
+- Rust 1.100.1, cargo-deny 0.22.2, ipnet 2.12.3.
+
+### Fixed
+- The outerWidth mask applies to the top window only and reads the receiver's own `innerWidth`.
+- Read-only state reads in the page capture report ARIA `aria-disabled` and the `switch` role.
+- Idle hum stops after 90 s without an action, never races an action that started during its viewport read, and stops when the page closes.
+- Knowledge and backup files are written through a temporary file and renamed into place; doctor flags a symlinked login store.
+
+Left out on purpose: `--disable-popup-blocking` (detectors read it), the page-side console hook (obu reads Chrome's own console record), and turning off MediaRouter, which pages see through the Presentation and Remote Playback APIs.
+
 ## [4.12.0] - 2026-11-28
 
 Upstream 4.8.4, merged.
