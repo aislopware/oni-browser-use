@@ -403,6 +403,7 @@ fn reap_xvfb_at(tmp: &Path) {
             {
                 platform::kill_process_force(pid);
                 let _ = std::fs::remove_file(&lock);
+                let _ = std::fs::remove_file(tmp.join(format!(".X11-unix/X{n}")));
                 eprintln!("[obu] reaped orphaned Xvfb :{n} (pid {pid})");
             }
             // A live foreign server must keep its lock, even if a stale
@@ -413,6 +414,7 @@ fn reap_xvfb_at(tmp: &Path) {
         // Dead pid: the lock is stale. Remove it, then kill
         // any orphaned Xvfb still bound to this display.
         let _ = std::fs::remove_file(&lock);
+        let _ = std::fs::remove_file(tmp.join(format!(".X11-unix/X{n}")));
         kill_xvfb_on_display(n, &claim);
         let _ = std::fs::remove_file(&claim);
         eprintln!("[obu] reaped stale Xvfb display :{n}");

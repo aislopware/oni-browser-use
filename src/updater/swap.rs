@@ -77,35 +77,27 @@ pub fn swap_binary(downloaded: &Path) -> Result<PathBuf> {
     Ok(backup)
 }
 
-/// Copy `current` to `<data_dir>/backups/obu-v<CURRENT>` safely before
-/// modifying the live executable.
+/// Copy `current` to `<data_dir>/backups/obu-v<CURRENT>` atomically via a
+/// unique temp file + rename so a mid-copy crash never leaves a half-written backup.
 fn write_backup(current: &Path) -> Result<PathBuf> {
     let backup_dir = crate::platform::obu_dir().join("backups");
     crate::platform::secure_create_dir_all(&backup_dir)
         .map_err(|e| ObuError::Other(format!("cannot create backup dir: {e}")))?;
 
     let backup = backup_dir.join(format!("obu-v{}", super::CURRENT_VERSION));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = backup_dir.join(format!(".obu-backup-{}-{nanos}.tmp", std::process::id()));
 
-    // Remove old backup if it exists (same version). symlink_metadata, not
-    // Path::exists() — exists() follows symlinks, so a pre-planted DANGLING
-    // symlink at this predictable name skipped the remove and the write
-    // below then went THROUGH the link to an attacker-chosen target.
-    if let Ok(meta) = std::fs::symlink_metadata(&backup) {
-        if !meta.is_dir() {
-            std::fs::remove_file(&backup)
-                .map_err(|e| ObuError::Other(format!("cannot remove old backup: {e}")))?;
-        }
-    }
-
-    // O_EXCL copy: creation at an existing object (a raced-in symlink)
-    // fails instead of writing through it.
-    {
+    let write_res = (|| -> Result<()> {
         let mut src = std::fs::File::open(current)
             .map_err(|e| ObuError::Other(format!("cannot open current binary: {e}")))?;
         let mut dst = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&backup)
+            .open(&tmp)
             .map_err(|e| ObuError::Other(format!("cannot save backup: {e}")))?;
         std::io::copy(&mut src, &mut dst)
             .map_err(|e| ObuError::Other(format!("cannot save backup: {e}")))?;
@@ -113,16 +105,35 @@ fn write_backup(current: &Path) -> Result<PathBuf> {
         dst.flush()
             .map_err(|e| ObuError::Other(format!("cannot save backup: {e}")))?;
         let _ = dst.sync_data();
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
     }
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         if let Ok(m) = std::fs::metadata(current) {
             let _ = std::fs::set_permissions(
-                &backup,
+                &tmp,
                 std::fs::Permissions::from_mode(m.permissions().mode() & 0o777),
             );
         }
+    }
+
+    // Remove existing non-dir entry (needed on Windows where rename refuses
+    // to overwrite; on Unix rename also atomically replaces symlinks without
+    // following them).
+    if let Ok(meta) = std::fs::symlink_metadata(&backup) {
+        if !meta.is_dir() {
+            let _ = std::fs::remove_file(&backup);
+        }
+    }
+    if let Err(e) = std::fs::rename(&tmp, &backup) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(ObuError::Other(format!("cannot install backup: {e}")));
     }
     Ok(backup)
 }
@@ -184,56 +195,62 @@ fn install_windows_exe(staged: &Path, current: &Path) -> Result<()> {
 fn check_writable(current: &Path) -> Result<()> {
     let parent = current.parent().unwrap_or(std::path::Path::new("."));
 
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let test_file = parent.join(format!(".obu-write-test-{}-{nanos}", std::process::id()));
-    match std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&test_file)
-    {
-        Ok(_) => {
-            let _ = std::fs::remove_file(&test_file);
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            let _ = std::fs::remove_file(&test_file);
-            Ok(())
-        }
-        Err(e) => {
-            let update_cmd = version::update_command_hint();
-            let hint = match e.kind() {
-                std::io::ErrorKind::PermissionDenied => {
-                    if version::is_package_managed() {
-                        format!(
-                            "This binary is managed by {}. Use: {update_cmd}\n  \
-                             Or if you need self-update: sudo obu -u --force",
-                            version::install_channel_label()
-                        )
-                    } else if cfg!(windows) {
-                        "Permission denied. Run your terminal as Administrator, \
-                         or update via npm: cargo install --locked --git https://github.com/aislopware/oni-browser-use obu"
-                            .to_string()
-                    } else {
-                        "Permission denied. Try: sudo obu -u\n  \
-                         Or update via npm: cargo install --locked --git https://github.com/aislopware/oni-browser-use obu"
-                            .to_string()
+    for attempt in 0u32..4 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let test_file = parent.join(format!(
+            ".obu-write-test-{}-{nanos}-{attempt}",
+            std::process::id()
+        ));
+        match std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&test_file)
+        {
+            Ok(_) => {
+                let _ = std::fs::remove_file(&test_file);
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 3 => continue,
+            Err(e) => {
+                let update_cmd = version::update_command_hint();
+                let hint = match e.kind() {
+                    std::io::ErrorKind::PermissionDenied => {
+                        if version::is_package_managed() {
+                            format!(
+                                "This binary is managed by {}. Use: {update_cmd}\n  \
+                                 Or if you need self-update: sudo obu -u --force",
+                                version::install_channel_label()
+                            )
+                        } else if cfg!(windows) {
+                            "Permission denied. Run your terminal as Administrator, \
+                             or update via npm: cargo install --locked --git https://github.com/aislopware/oni-browser-use obu"
+                                .to_string()
+                        } else {
+                            "Permission denied. Try: sudo obu -u\n  \
+                             Or update via npm: cargo install --locked --git https://github.com/aislopware/oni-browser-use obu"
+                                .to_string()
+                        }
                     }
-                }
-                std::io::ErrorKind::ReadOnlyFilesystem => "Filesystem is read-only. \
-                     Cannot update in place. \
-                     Use: cargo install --locked --git https://github.com/aislopware/oni-browser-use obu"
-                    .to_string(),
-                _ => format!("cannot write to {}: {e}", parent.display()),
-            };
-            Err(ObuError::Other(format!(
-                "cannot update binary at {}\n  {hint}",
-                current.display()
-            )))
+                    std::io::ErrorKind::ReadOnlyFilesystem => "Filesystem is read-only. \
+                         Cannot update in place. \
+                         Use: cargo install --locked --git https://github.com/aislopware/oni-browser-use obu"
+                        .to_string(),
+                    _ => format!("cannot write to {}: {e}", parent.display()),
+                };
+                return Err(ObuError::Other(format!(
+                    "cannot update binary at {}\n  {hint}",
+                    current.display()
+                )));
+            }
         }
     }
+    Err(ObuError::Other(format!(
+        "cannot write to {}",
+        parent.display()
+    )))
 }
 
 /// Prune old backups, keeping only the most recent MAX_BACKUPS.
@@ -338,21 +355,24 @@ pub async fn rollback() -> Result<()> {
     ui::section("Restore");
     for (idx, (path, name, _)) in backups.iter().enumerate() {
         let spin = ui::Spinner::start(&format!("Verifying backup {name}..."));
-        if let Err(e) = verify_backup(path) {
-            spin.finish_warn(&format!("{name} failed static check ({e})"));
-            if idx + 1 < backups.len() {
-                continue;
+        let verified = match open_verified_backup(path) {
+            Ok(f) => f,
+            Err(e) => {
+                spin.finish_warn(&format!("{name} failed static check ({e})"));
+                if idx + 1 < backups.len() {
+                    continue;
+                }
+                return Err(ObuError::Other(format!(
+                    "no valid backups could be restored (last error: {e})\n  \
+                     Reinstall: cargo install --locked --git https://github.com/aislopware/oni-browser-use obu"
+                )));
             }
-            return Err(ObuError::Other(format!(
-                "no valid backups could be restored (last error: {e})\n  \
-                 Reinstall: cargo install --locked --git https://github.com/aislopware/oni-browser-use obu"
-            )));
-        }
+        };
         spin.finish_ok(&format!(
             "Backup {name} passed ownership, magic & size checks"
         ));
 
-        match do_rollback(path, name, started).await {
+        match do_rollback(verified, name, started).await {
             Ok(()) => return Ok(()),
             Err(e) if idx + 1 < backups.len() => {
                 ui::warn(&format!(
@@ -370,9 +390,9 @@ pub async fn rollback() -> Result<()> {
     ))
 }
 
-/// Stage a backup into a unique file inside `parent`, verify it executes,
-/// and atomically swap it into `current`.
-async fn do_rollback(backup_path: &Path, backup_name: &str, started: Instant) -> Result<()> {
+/// Stage an already-verified backup handle into a unique file inside `parent`,
+/// verify it executes, and atomically swap it into `current`.
+async fn do_rollback(mut src: std::fs::File, backup_name: &str, started: Instant) -> Result<()> {
     let current = std::env::current_exe()
         .map_err(|e| ObuError::Other(format!("cannot find current exe: {e}")))?;
     let parent = current.parent().unwrap_or(Path::new("."));
@@ -405,8 +425,6 @@ async fn do_rollback(backup_path: &Path, backup_name: &str, started: Instant) ->
     let _guard = StageGuard(staged.clone());
 
     {
-        let mut src = std::fs::File::open(backup_path)
-            .map_err(|e| ObuError::Other(format!("cannot open backup: {e}")))?;
         let mut dst = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -482,26 +500,58 @@ async fn do_rollback(backup_path: &Path, backup_name: &str, started: Instant) ->
     Ok(())
 }
 
-/// Verify a backup file is a valid binary (magic bytes + size) AND a
-/// regular file owned by the current user.
-fn verify_backup(path: &Path) -> Result<()> {
+/// Open and verify a backup file once (`O_NOFOLLOW`, `fstat` ownership/type/size,
+/// 4-byte executable magic, and rewind to offset 0), returning the verified
+/// file handle so staging copies from the exact same inode with zero TOCTOU
+/// window and without loading the entire binary into RAM.
+fn open_verified_backup(path: &Path) -> Result<std::fs::File> {
+    use std::io::{Read, Seek, SeekFrom};
+
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::symlink_metadata(path)
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|e| {
+                if e.raw_os_error() == Some(libc::ELOOP) {
+                    ObuError::Other(format!(
+                        "backup {} is a symlink — refusing it (possible local hijack)",
+                        path.display()
+                    ))
+                } else {
+                    ObuError::Other(format!("cannot open backup: {e}"))
+                }
+            })?
+    };
+
+    #[cfg(not(unix))]
+    let mut file = {
+        let sm = std::fs::symlink_metadata(path)
             .map_err(|e| ObuError::Other(format!("cannot stat backup: {e}")))?;
-        if meta.file_type().is_symlink() {
+        if sm.file_type().is_symlink() {
             return Err(ObuError::Other(format!(
                 "backup {} is a symlink — refusing it (possible local hijack)",
                 path.display()
             )));
         }
-        if !meta.is_file() {
-            return Err(ObuError::Other(format!(
-                "backup {} is not a regular file — refusing it",
-                path.display()
-            )));
-        }
+        std::fs::File::open(path)
+            .map_err(|e| ObuError::Other(format!("cannot open backup: {e}")))?
+    };
+
+    let meta = file
+        .metadata()
+        .map_err(|e| ObuError::Other(format!("cannot stat backup: {e}")))?;
+    if !meta.is_file() {
+        return Err(ObuError::Other(format!(
+            "backup {} is not a regular file — refusing it",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
         if meta.uid() != unsafe { libc::getuid() } {
             return Err(ObuError::Other(format!(
                 "backup {} is owned by uid {} (not this user) — refusing it (possible local hijack)",
@@ -510,27 +560,30 @@ fn verify_backup(path: &Path) -> Result<()> {
             )));
         }
     }
-    let data =
-        std::fs::read(path).map_err(|e| ObuError::Other(format!("cannot read backup: {e}")))?;
 
-    if data.len() < 4 {
+    let len = meta.len();
+    if len < 4 {
         return Err(ObuError::Other("backup file too small".into()));
     }
-
-    let magic_ok = crate::updater::download::binary_magic_ok(&data);
-
-    if !magic_ok {
+    let mut header = [0u8; 4];
+    file.read_exact(&mut header)
+        .map_err(|e| ObuError::Other(format!("cannot read backup header: {e}")))?;
+    if !crate::updater::download::binary_magic_ok(&header) {
         return Err(ObuError::Other("invalid magic bytes".into()));
     }
-
-    if data.len() < 1_000_000 {
-        return Err(ObuError::Other(format!(
-            "suspiciously small ({} bytes)",
-            data.len()
-        )));
+    if len < 1_000_000 {
+        return Err(ObuError::Other(format!("suspiciously small ({len} bytes)")));
     }
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| ObuError::Other(format!("cannot rewind backup: {e}")))?;
+    Ok(file)
+}
 
-    Ok(())
+/// Verify a backup file is a valid binary (magic bytes + size) AND a
+/// regular file owned by the current user.
+#[cfg(test)]
+fn verify_backup(path: &Path) -> Result<()> {
+    open_verified_backup(path).map(|_| ())
 }
 
 #[cfg(test)]
