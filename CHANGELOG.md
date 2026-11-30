@@ -24,7 +24,7 @@ Upstream 4.9.0, merged.
 - Upload accepts `label` addressing.
 - Background Chrome services no page can see (optimization hints and their model downloads, Translate UI, NTP feed) are turned off, and Chrome starts with `--no-default-browser-check`, `--disable-default-apps`, `--disable-domain-reliability` and `--disable-breakpad`.
 - Upstream's stealth refinements: `chrome.csi`/`loadTimes` derive from `performance.timeOrigin`; `Notification.permission` stays `denied` on opaque origins; `navigator.connection` and `navigator.scheduling` getters check their receiver; `languages` is frozen; the WebRTC proxy filter covers `localDescription`, `raddr` and `c=` lines; fake media devices are built from `MediaDeviceInfo.prototype`; WebGL `getParameter`/`getExtension`/`getShaderPrecisionFormat` coerce their arguments and honour a lost context.
-- Rust 1.100.1, cargo-deny 0.22.2, ipnet 2.12.3.
+- Rust 1.100.1, cargo-deny 0.22.2, ipnet 2.12.3, sha2 0.11.3 (0.11.2 was yanked).
 
 ### Fixed
 - The outerWidth mask applies to the top window only and reads the receiver's own `innerWidth`.

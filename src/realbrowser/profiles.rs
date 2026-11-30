@@ -240,14 +240,12 @@ pub fn devtools_port_live(root: &Path) -> Option<u16> {
         return Some(port);
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    if let Some(pid) = profile_owner_pid(root) {
-        if let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) {
-            if let Some(port) = parse_remote_debugging_port_arg(&cmdline) {
-                if is_live(port) {
-                    return Some(port);
-                }
-            }
-        }
+    if let Some(pid) = profile_owner_pid(root)
+        && let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline"))
+        && let Some(port) = parse_remote_debugging_port_arg(&cmdline)
+        && is_live(port)
+    {
+        return Some(port);
     }
     None
 }
