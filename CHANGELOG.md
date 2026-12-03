@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Upstream 4.9.1, merged.
+
+### Changed
+- `cargo-deny` 0.22.3, `http` 1.6.0, `pin-project-lite` 0.2.19, `rustls` 0.23.47.
+
+### Fixed
+- Real-browser clones and agent sessions isolate `XDG_DATA_HOME` on Linux/Android and skip Chromium PWA registries (`Sync Data`, `Web Applications`, `WebApps`, `PreferredApps`), so throwaway sessions cannot overwrite the user's desktop `.desktop` launchers or app shims.
+- `vision` element crop resolves elements inside open shadow roots and same-origin iframes (with border/offset adjustments), only scrolls off-screen targets into view, reports invalid CSS selectors cleanly, and trims negative clip coordinates.
+- `act eval` falls through cleanly to the function-body wrapper on top-level `Illegal return statement` and CSP `unsafe-eval` errors.
+- `act drag` refreshes selector source coordinates if scrolling the drop target shifted the viewport.
+- `act uncheck` on a checked radio button returns a clear error instead of a silent no-op.
+- `run` `{{var}}` substitution runs in a single pass so saved values containing `{{other}}` cannot trigger second-order expansion.
+
 ## [4.13.0] - 2026-11-30
 
 Upstream 4.9.0, merged.
