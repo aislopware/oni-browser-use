@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.14.0] - 2026-12-03
+
 Upstream 4.9.1, merged.
 
 ### Changed
@@ -2391,7 +2393,8 @@ Pre-release. Hardening pass complete, CLI update pending.
 - Fill only handled text fields (auto-detect type)
 - Multi-tab hang (5s timeout on Input events, 3s on Target.getTargets)
 
-[Unreleased]: https://github.com/aislopware/oni-browser-use/compare/v4.13.0...HEAD
+[Unreleased]: https://github.com/aislopware/oni-browser-use/compare/v4.14.0...HEAD
+[4.14.0]: https://github.com/aislopware/oni-browser-use/releases/tag/v4.14.0
 [4.13.0]: https://github.com/aislopware/oni-browser-use/releases/tag/v4.13.0
 [4.12.0]: https://github.com/aislopware/oni-browser-use/releases/tag/v4.12.0
 [4.11.0]: https://github.com/aislopware/oni-browser-use/releases/tag/v4.11.0
