@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.9.1] - 2026-12-03
+
+### Fixed
+- **Real-browser `clone` mode no longer overwrites installed web-app (PWA) launchers (#102)**:
+  - Excluded Chromium's PWA registries and OS-integration state (`Web Applications`, `WebApps`, `PreferredApps`, alongside `Sync Data`) from profile cloning and session copies across Linux, macOS, and Windows — automatically sanitizing both fresh imports and pre-existing templates on the next session start.
+  - Isolated `XDG_DATA_HOME` into a per-session `0700` `<user_data_dir>/.obu-xdg-data` directory on Linux for all non-user-root launches (`rb clone` and the agent lane, including Flatpak via `--env=XDG_DATA_HOME=...`), while preserving read access to user fonts (`fonts` symlink for fontconfig) and themes/icons (`XDG_DATA_DIRS`), and leaving `rb mode profile` untouched.
+- **`act eval` explicit `return` statements**: scripts such as `return document.title` or `const x = 2; return x * 3;` now execute cleanly via a function-body fallback when `eval()` rejects top-level `return` at compile time (`Illegal return statement`) or when page CSP blocks `unsafe-eval`, with zero double execution on runtime errors.
+- **`vision` element cropping**: fixed same-origin iframe coordinate offsets for `ref` crops, extended `selector` crops to traverse open shadow roots and same-origin iframes, surfaced invalid CSS selector syntax errors directly instead of reporting "not found", fixed negative-origin clip width/height clamping, and skipped unnecessary scroll jitter when the target is already in view.
+- **`run` single-pass `{{var}}` interpolation**: replaced order-dependent multi-pass replacement with a single-pass scanner so a saved value containing `{{other}}` can never trigger second-order variable expansion.
+- **`act uncheck` on checked radio buttons**: now refuses with a clear usage error before dispatching a wasted click (matching `act fill`).
+- **`act drag` selector coordinates**: recomputes enclosing iframe offsets after scrolling, avoids scrolling already-visible targets, and refreshes `selector` source coordinates if scrolling `to_selector` moved the viewport.
+- **Validation error wording**: removed duplicate `"integer"` wording in `click_count` and `quality` range error messages.
+
 ## [4.9.0] - 2026-11-29
 
 ### Added
@@ -2354,7 +2367,8 @@ Pre-release. Hardening pass complete, CLI update pending.
 - Fill only handled text fields (auto-detect type)
 - Multi-tab hang (5s timeout on Input events, 3s on Target.getTargets)
 
-[Unreleased]: https://github.com/aislopware/oni-browser-use/compare/v4.9.0...HEAD
+[Unreleased]: https://github.com/aislopware/oni-browser-use/compare/v4.9.1...HEAD
+[4.9.1]: https://github.com/aislopware/oni-browser-use/releases/tag/v4.9.1
 [4.9.0]: https://github.com/aislopware/oni-browser-use/releases/tag/v4.9.0
 [4.8.4]: https://github.com/aislopware/oni-browser-use/releases/tag/v4.8.4
 [4.8.3]: https://github.com/aislopware/oni-browser-use/releases/tag/v4.8.3
