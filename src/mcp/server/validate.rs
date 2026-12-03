@@ -91,12 +91,12 @@ pub(super) fn fields(args: &Value, tool: &str) -> Result<()> {
             });
             if !valid {
                 return Err(ObuError::Usage(format!(
-                    "{tool} {key} must be {} integer",
+                    "{tool} {key} must be {}",
                     match key {
-                        "nth" => "a positive (1-based)",
+                        "nth" => "a positive (1-based) integer",
                         "click_count" => "an integer 1-3",
                         "quality" => "an integer 1-100",
-                        _ => "a non-negative",
+                        _ => "a non-negative integer",
                     }
                 )));
             }
