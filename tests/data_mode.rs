@@ -961,7 +961,7 @@ fn two_tabs_observe_concurrently() {
     assert!(!obu.answered(long), "the first tab's wait ended early");
     obu.notify("$/cancelRequest", json!({ "id": long }));
     let long = obu.wait(long, Duration::from_secs(10));
-    assert_eq!(long["result"]["unchanged"], true, "{long}");
+    assert_eq!(data_code(&long["error"]), "CANCELLED", "{long}");
 }
 
 #[test]
@@ -984,11 +984,9 @@ fn cancel_request_ends_observe() {
     let started = Instant::now();
     obu.notify("$/cancelRequest", json!({ "id": wait }));
     let reply = obu.wait(wait, Duration::from_secs(10));
-    assert_eq!(
-        reply["result"],
-        json!({ "rev": rev, "unchanged": true }),
-        "{reply}"
-    );
+    // A cancelled wait is not an answer about the page: never `unchanged`.
+    assert!(reply.get("result").is_none(), "{reply}");
+    assert_eq!(data_code(&reply["error"]), "CANCELLED", "{reply}");
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 

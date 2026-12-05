@@ -80,10 +80,7 @@ pub(super) async fn observe(
                     .matcher
                     .call_once(&tab.cdp, "cancel", &json!({ "id": id }), true, Duration::from_secs(5))
                     .await;
-                return match since {
-                    Some(rev) => Ok(json!({ "rev": rev, "unchanged": true })),
-                    None => Err(DataError::new("CANCELLED", "observe was cancelled")),
-                };
+                return Err(DataError::new("CANCELLED", "observe was cancelled"));
             }
         }
     }
