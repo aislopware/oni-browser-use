@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `obu data` serves newline-delimited JSON-RPC 2.0 on stdio (protocol 1) for host code that drives the browser itself: `hello`, `matcher.load`, `observe`, `perform`, `read`, `keyboard`, `navigate`, `tabs.list`/`open`/`close`, `dialog.policy`, `screenshot` and `obu.call`. The host's page matcher runs only in obu's isolated world, never in the page's. `perform` checks its target first and sends no input when the target is stale, moving, disabled or covered. Errors say whether input was dispatched and carry the browser's own error code. The MCP tools are unchanged.
+
 ## [4.14.0] - 2026-12-03
 
 Upstream 4.9.1, merged.
