@@ -23,6 +23,7 @@ pub mod cli;
 pub mod error;
 pub mod fingerprint;
 mod framing;
+mod host;
 pub mod knowledge;
 pub mod logins;
 pub mod mcp;
