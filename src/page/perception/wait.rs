@@ -29,6 +29,54 @@ pub async fn wait_for_load(cdp: &CdpSession, timeout: Duration) -> Result<()> {
     Ok(())
 }
 
+/// How far `obu data`'s `navigate` waits after the main frame commits:
+/// Playwright's `waitUntil`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitUntil {
+    Commit,
+    DomContentLoaded,
+    Load,
+}
+
+impl WaitUntil {
+    /// The wire name, or `None` for anything else.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "commit" => Some(Self::Commit),
+            "domcontentloaded" => Some(Self::DomContentLoaded),
+            "load" => Some(Self::Load),
+            _ => None,
+        }
+    }
+}
+
+/// Wait for `until` in a document that has committed. Best effort, as
+/// [`wait_for_load`] is: a page that never gets there proceeds at `timeout`.
+pub async fn wait_until(cdp: &CdpSession, until: WaitUntil, timeout: Duration) -> Result<()> {
+    match until {
+        WaitUntil::Commit => Ok(()),
+        WaitUntil::DomContentLoaded => wait_for_load(cdp, timeout).await,
+        WaitUntil::Load => wait_for_load_event(cdp, timeout).await,
+    }
+}
+
+/// [`wait_for_load`] for the window's `load` event (readyState `complete`).
+async fn wait_for_load_event(cdp: &CdpSession, timeout: Duration) -> Result<()> {
+    let ms = timeout.as_millis() as u64;
+    let expr = format!(
+        "new Promise(function(res){{\
+            if(document.readyState==='complete'){{res('ready');return;}}\
+            var done=false;function fin(v){{if(!done){{done=true;res(v);}}}}\
+            window.addEventListener('load',function(){{fin('ready');}},{{once:true}});\
+            setTimeout(function(){{fin('timeout');}},{ms});\
+        }})",
+    );
+    let _ = cdp
+        .eval_isolated_with_timeout(&expr, true, true, timeout + Duration::from_secs(3))
+        .await;
+    Ok(())
+}
+
 /// Wait for the DOM to settle after an action (S18). ONE `awaitPromise`
 /// evaluate installs a MutationObserver and resolves after ~110ms of DOM
 /// quiet (v3.10 speed pass; the 4s of silence before was dead waiting

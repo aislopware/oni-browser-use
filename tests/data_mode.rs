@@ -166,6 +166,9 @@ impl Drop for Browser {
 // Local pages
 // ---------------------------------------------------------------------------
 
+/// How long the test server holds a `/slow…` request.
+const SLOW: Duration = Duration::from_secs(4);
+
 /// A tiny HTTP server for the test's pages, counting requests per path.
 struct Site {
     port: u16,
@@ -214,7 +217,11 @@ impl Site {
                         .unwrap_or_else(|e| e.into_inner())
                         .entry(path.clone())
                         .or_default() += 1;
-                    // `/429…` is rate limited, with a Retry-After of 7 s.
+                    // `/429…` is rate limited, with a Retry-After of 7 s; `/slow…`
+                    // answers after SLOW.
+                    if path.starts_with("/slow") {
+                        std::thread::sleep(SLOW);
+                    }
                     let (status, extra, body) = match pages.get(&path) {
                         Some(body) if path.starts_with("/429") => {
                             ("429 Too Many Requests", "Retry-After: 7\r\n", body.clone())
@@ -880,6 +887,60 @@ fn same_url_goto_reloads() {
     assert_eq!(site.hits("/same"), 2, "goto to the current URL loads again");
     obu.ok("navigate", json!({ "kind": "reload" }));
     assert_eq!(site.hits("/same"), 3, "reload loads again");
+}
+
+#[test]
+fn navigate_honours_wait_until() {
+    let Some(browser) = Browser::start() else {
+        return;
+    };
+    let site = Site::serve(&[
+        // An async script holds up `load`, not DOMContentLoaded.
+        (
+            "/late-load",
+            r#"<!doctype html><title>start</title>
+            <script>addEventListener("load", function () { document.title = "loaded"; });</script>
+            <script async src="/slow-load.js"></script>"#,
+        ),
+        // A parser-blocking script holds up DOMContentLoaded, not the commit.
+        (
+            "/late-dcl",
+            r#"<!doctype html><title>late</title><script src="/slow-dcl.js"></script><p>x</p>"#,
+        ),
+    ]);
+    let obu = Obu::attached(&browser);
+    let fast = SLOW - Duration::from_secs(1);
+    let timed = |params: Value| {
+        let started = Instant::now();
+        let result = obu.ok("navigate", params);
+        (result, started.elapsed())
+    };
+    let goto = |path: &str, until: &str| {
+        timed(json!({ "kind": "goto", "url": site.url(path), "waitUntil": until }))
+    };
+
+    let (result, took) = goto("/late-load", "domcontentloaded");
+    assert!(took < fast, "domcontentloaded waited for load: {took:?}");
+    assert_ne!(result["title"], "loaded", "{result}");
+    let (result, _) = goto("/late-load", "load");
+    assert_eq!(result["title"], "loaded", "{result}");
+
+    let (result, took) = goto("/late-dcl", "commit");
+    assert!(took < fast, "commit waited for DOMContentLoaded: {took:?}");
+    assert_eq!(result["url"], site.url("/late-dcl"), "{result}");
+    let (_, took) = goto("/late-dcl", "domcontentloaded");
+    assert!(
+        took >= fast,
+        "domcontentloaded answered at commit: {took:?}"
+    );
+    let (_, took) = timed(json!({ "kind": "reload", "waitUntil": "commit" }));
+    assert!(took < fast, "reload waited past its commit: {took:?}");
+
+    let error = obu.err(
+        "navigate",
+        json!({ "kind": "goto", "url": site.url("/late-load"), "waitUntil": "networkidle" }),
+    );
+    assert_eq!(data_code(&error), "BAD_ARGUMENT", "{error}");
 }
 
 #[test]

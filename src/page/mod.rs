@@ -40,9 +40,9 @@ use std::time::Duration;
 
 pub use model::{LivePageModel, PageDelta, PageElement, RefSnapshot};
 pub use perception::{
-    PageCapture, RawElement, capture, capture_content, detect_block, dismiss_consent,
+    PageCapture, RawElement, WaitUntil, capture, capture_content, detect_block, dismiss_consent,
     dismiss_consent_with_stored, re_settle, wait_for_load, wait_for_settle,
-    wait_for_settle_with_network,
+    wait_for_settle_with_network, wait_until,
 };
 pub use refs::{RefEntry, StateChange, StateProbe};
 

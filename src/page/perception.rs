@@ -40,7 +40,10 @@ pub use self::{
     block::{detect_block, remediation_ladder},
     consent::{dismiss_consent, dismiss_consent_with_stored},
     content::{capture_content, capture_markdown, capture_markdown_scoped, capture_outline},
-    wait::{re_settle, wait_for_load, wait_for_settle, wait_for_settle_with_network},
+    wait::{
+        WaitUntil, re_settle, wait_for_load, wait_for_settle, wait_for_settle_with_network,
+        wait_until,
+    },
 };
 
 /// The compact descriptor of one actionable element as captured from the page.

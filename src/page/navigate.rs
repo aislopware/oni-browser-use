@@ -20,11 +20,16 @@ impl Page {
     }
 
     /// [`Page::navigate`] that always loads, even when the page is already at
-    /// `url` (`obu data`'s `reload` and same-URL `goto`).
-    pub(crate) async fn navigate_forced(&mut self, url: &str) -> Result<PageDelta> {
+    /// `url` (`obu data`'s `goto`). With `until`, it answers once the new
+    /// document gets there, skipping the settle, consent and block pass.
+    pub(crate) async fn navigate_forced(
+        &mut self,
+        url: &str,
+        until: Option<WaitUntil>,
+    ) -> Result<PageDelta> {
         self.activate_if_needed().await?;
         let _busy = BusyGuard::new(&self.is_busy, &self.last_action_epoch);
-        self.navigate_load(url, true).await
+        self.navigate_load(url, true, until).await
     }
 
     /// Whether `navigate(url)` would skip the load because the page is
@@ -34,10 +39,15 @@ impl Page {
     }
 
     async fn navigate_inner(&mut self, url: &str) -> Result<PageDelta> {
-        self.navigate_load(url, false).await
+        self.navigate_load(url, false, None).await
     }
 
-    async fn navigate_load(&mut self, url: &str, forced: bool) -> Result<PageDelta> {
+    async fn navigate_load(
+        &mut self,
+        url: &str,
+        forced: bool,
+        until: Option<WaitUntil>,
+    ) -> Result<PageDelta> {
         // R1: reject schemes that cannot load a page BEFORE any CDP work.
         // ftp://, javascript:, chrome:// etc. used to sail into
         // Page.navigate, where the browser silently refused: the driver
@@ -231,6 +241,10 @@ impl Page {
                 let _ = self.recapture().await;
                 return Err(crate::error::ObuError::Other(msg));
             }
+        }
+        if let Some(until) = until {
+            wait_until(&self.cdp, until, Duration::from_secs(10)).await?;
+            return self.recapture().await.map(|d| landed(d, from_unanswered));
         }
         wait_for_load(&self.cdp, Duration::from_secs(10)).await?;
         _t("load");

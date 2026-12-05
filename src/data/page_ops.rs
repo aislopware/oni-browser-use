@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::proto::{DataError, Dispatched, opt_string_param, string_param};
 use super::session::Session;
 use crate::cdp::CdpSession;
-use crate::page::{DialogPolicy, Page};
+use crate::page::{DialogPolicy, Page, WaitUntil};
 
 /// How long a history move or reload waits for the new document.
 const LOAD_WAIT: Duration = Duration::from_secs(10);
@@ -17,14 +17,14 @@ pub(super) async fn navigate(session: &Session, params: &Value) -> Result<Value,
     let tab = opt_string_param(params, "tab")?;
     let kind = string_param(params, "kind")?;
     let url = opt_string_param(params, "url")?;
-    match opt_string_param(params, "waitUntil")? {
-        None | Some("load" | "domcontentloaded" | "commit") => {}
-        Some(other) => {
-            return Err(DataError::bad_argument(format!(
-                "unsupported waitUntil {other:?}; use load, domcontentloaded or commit"
-            )));
-        }
-    }
+    let until = match opt_string_param(params, "waitUntil")? {
+        None => None,
+        Some(name) => Some(WaitUntil::parse(name).ok_or_else(|| {
+            DataError::bad_argument(format!(
+                "unsupported waitUntil {name:?}; use load, domcontentloaded or commit"
+            ))
+        })?),
+    };
     let goto = match (kind, url) {
         ("goto", Some(url)) => {
             crate::page::validate_nav_url(url)
@@ -46,9 +46,9 @@ pub(super) async fn navigate(session: &Session, params: &Value) -> Result<Value,
     let moved = match (kind, goto) {
         // `goto` always loads, the current URL included (Playwright's
         // `page.goto` does), so it is never answered from the old document.
-        (_, Some(url)) => page.navigate_forced(url).await.map(|_| ()),
-        ("reload", _) => reload(&mut page).await,
-        (_, None) => history(&mut page, if kind == "back" { -1 } else { 1 }).await,
+        (_, Some(url)) => page.navigate_forced(url, until).await.map(|_| ()),
+        ("reload", _) => reload(&mut page, until).await,
+        (_, None) => history(&mut page, if kind == "back" { -1 } else { 1 }, until).await,
     };
     let dialog = tab.take_dialog();
     if let Err(e) = moved {
@@ -89,19 +89,19 @@ pub(super) async fn navigate(session: &Session, params: &Value) -> Result<Value,
 }
 
 /// A real reload (`Page.reload`): re-navigating to the URL would only move
-/// within the document when it has a fragment.
-async fn reload(page: &mut Page) -> crate::error::Result<()> {
+/// within the document when it has a fragment. Without `until`, it waits
+/// for DOMContentLoaded.
+async fn reload(page: &mut Page, until: Option<WaitUntil>) -> crate::error::Result<()> {
     page.clear_doc_response();
     let committed = main_frame_committed(page.cdp_ref());
     page.cdp_ref().send("Page.reload", None).await?;
     let _ = committed.await;
-    crate::page::wait_for_load(page.cdp_ref(), LOAD_WAIT).await?;
-    page.recapture().await.map(|_| ())
+    landed(page, until).await
 }
 
 /// Back or forward one history entry. At either end it stays put, as
 /// Playwright's `goBack`/`goForward` do (they answer `null`).
-async fn history(page: &mut Page, step: i64) -> crate::error::Result<()> {
+async fn history(page: &mut Page, step: i64, until: Option<WaitUntil>) -> crate::error::Result<()> {
     let cdp = page.cdp_ref().clone();
     let entries = cdp.send("Page.getNavigationHistory", None).await?;
     let current = entries
@@ -125,7 +125,13 @@ async fn history(page: &mut Page, step: i64) -> crate::error::Result<()> {
     )
     .await?;
     let _ = committed.await;
-    crate::page::wait_for_load(&cdp, LOAD_WAIT).await?;
+    landed(page, until).await
+}
+
+/// After a reload or history move commits: wait for `until`, then recapture.
+async fn landed(page: &mut Page, until: Option<WaitUntil>) -> crate::error::Result<()> {
+    let until = until.unwrap_or(WaitUntil::DomContentLoaded);
+    crate::page::wait_until(page.cdp_ref(), until, LOAD_WAIT).await?;
     page.recapture().await.map(|_| ())
 }
 
@@ -470,7 +476,7 @@ pub(super) async fn tabs_open(session: &Session, params: &Value) -> Result<Value
     if let Some(url) = url {
         let tab = session.tab(Some(&id)).await?;
         let mut page = tab.page.lock().await;
-        page.navigate_forced(url).await.map_err(|e| {
+        page.navigate_forced(url, None).await.map_err(|e| {
             DataError::from_obu(&e, Dispatched::Unknown)
                 .with_detail(format!("tab {id} is open; its navigation failed"))
         })?;
