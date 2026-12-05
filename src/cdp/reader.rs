@@ -365,6 +365,7 @@ mod tests {
         let gone = |m: &str| ObuError::Cdp {
             code: -32000,
             message: m.into(),
+            data: None,
         };
         assert!(anchor_gone(&gone("Cannot find context with specified id")));
         assert!(anchor_gone(&gone("Could not find object with given id")));

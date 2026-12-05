@@ -557,6 +557,7 @@ fn route_cdp_text(
                     Some(e) => Err(ObuError::Cdp {
                         code: e.code,
                         message: e.message,
+                        data: e.data,
                     }),
                     None => Ok(result),
                 };

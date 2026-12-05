@@ -214,7 +214,7 @@ async fn protocol_error_is_typed() {
         .await
         .expect_err("should surface CDP error");
     match err {
-        ObuError::Cdp { code, message } => {
+        ObuError::Cdp { code, message, .. } => {
             assert_eq!(code, -32000);
             assert_eq!(message, "Cannot find context");
         }
