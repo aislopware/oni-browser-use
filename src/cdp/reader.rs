@@ -310,6 +310,73 @@ pub(super) async fn evaluate(
     in_page(params, budget.left()?).await
 }
 
+/// One expression in the reader world, with no way back to the page's world
+/// and no second run: what `obu data` evaluates its page matcher with.
+///
+/// It differs from [`evaluate`] in two ways. A gone anchor (the document
+/// changed since the world was made) or a document destroyed under the call
+/// is returned to the caller as the error it is — never answered by the
+/// page's world, never re-run — so a caller waiting on the page sees every
+/// navigation. And a target without a reader world (a worker, or
+/// `OBU_MAIN_WORLD=1`) is refused outright instead of falling back.
+/// A fresh anchor is made only when none is known: nothing ran before it.
+pub(crate) async fn evaluate_strict(
+    cdp: &CdpSession,
+    expression: &str,
+    await_promise: bool,
+    return_by_value: bool,
+    timeout: Duration,
+) -> Result<Value> {
+    let Some(reader) = cdp.reader().filter(|r| r.apart()) else {
+        return Err(ObuError::Other(
+            "reader world unavailable: this target cannot run the page matcher apart from the page"
+                .into(),
+        ));
+    };
+    let budget = Budget::new(timeout);
+    let known = reader
+        .anchor
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let object = match known {
+        Some(object) => object,
+        None => {
+            let object = anchor(cdp, budget).await?;
+            *reader.anchor.lock().unwrap_or_else(|e| e.into_inner()) = Some(object.clone());
+            object
+        }
+    };
+    let call = reader.calls.fetch_add(1, Ordering::Relaxed) + 1;
+    let reply = cdp
+        .raw(
+            "Runtime.callFunctionOn",
+            Some(json!({
+                "objectId": object,
+                "functionDeclaration": as_function(expression, call),
+                "awaitPromise": await_promise,
+                "returnByValue": return_by_value,
+            })),
+            budget.left()?,
+        )
+        .await;
+    if let Err(e) = &reply
+        && (anchor_gone(e) || CdpSession::is_stale_context_err(e))
+    {
+        let mut slot = reader.anchor.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_deref() == Some(object.as_str()) {
+            *slot = None;
+        }
+    }
+    reply
+}
+
+/// The document a reader-world call ran in (or was about to) is gone: a
+/// navigation, a bfcache restore, a closed frame.
+pub(crate) fn document_gone(e: &ObuError) -> bool {
+    anchor_gone(e) || CdpSession::is_stale_context_err(e)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

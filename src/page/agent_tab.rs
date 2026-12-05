@@ -29,7 +29,7 @@ pub async fn session_target(base: &str, attached: bool) -> Result<TargetInfo> {
 /// A named session (`OBU_SESSION`) keeps its own record under its session
 /// dir: two agents attached to one browser from one data dir would
 /// otherwise resume on — and navigate — each other's tab.
-pub(super) fn record_path() -> PathBuf {
+pub(crate) fn record_path() -> PathBuf {
     crate::platform::session_dir().join("agent-tab.json")
 }
 
@@ -71,7 +71,7 @@ fn write_record(record: &Path, map: &Record) -> Result<()> {
 /// Record the tab the session is on — what the next session (a later
 /// one-shot command, a restarted daemon) resumes on. `created` marks a tab
 /// obu opened itself.
-pub(super) fn remember(record: &Path, base: &str, target_id: &str, created: bool) -> Result<()> {
+pub(crate) fn remember(record: &Path, base: &str, target_id: &str, created: bool) -> Result<()> {
     note(record, base, target_id, created, true)
 }
 
@@ -80,7 +80,7 @@ pub(super) fn remember(record: &Path, base: &str, target_id: &str, created: bool
 /// `current` stays where the session is — recorded as current, a helper that
 /// was then closed sent the next command to another tab of the agent's
 /// instead of the one it was working in.
-pub(super) fn remember_opened(record: &Path, base: &str, target_id: &str) -> Result<()> {
+pub(crate) fn remember_opened(record: &Path, base: &str, target_id: &str) -> Result<()> {
     note(record, base, target_id, true, false)
 }
 
@@ -96,6 +96,15 @@ fn note(record: &Path, base: &str, target_id: &str, created: bool, current: bool
         entry.own.truncate(OWN_CAP);
     }
     write_record(record, &map)
+}
+
+/// The tabs obu itself opened on `base`, newest first, from the record —
+/// what `obu data` lists on a browser it attached to (never the user's).
+pub(crate) fn own_tabs(base: &str) -> Vec<String> {
+    read_record(&record_path())
+        .remove(base)
+        .map(|entry| entry.own)
+        .unwrap_or_default()
 }
 
 /// The tab to resume on among the `live` page targets: the one the session

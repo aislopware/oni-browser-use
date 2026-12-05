@@ -53,6 +53,7 @@ COMMANDS
   vision [url] [--full] [--size WxH] [--out f.png] [--format png|jpeg|webp] [--ref eN]  screenshot (saved to a file; path printed)
   daemon | stop                   manage the persistent Chrome session
   mcp                             MCP server on stdio — add to your agent's client config
+  data                            JSON-RPC on stdio for a host application's own locator engine
   rb on|off [sub]                 real-browser lane: drive YOUR browser (see 'help rb')
   audio [on|off|status]           browser sound output (muted by default; opt-in with 'audio on')
   hermes on|off|status             switch Hermes' browser to Obu; reversible MCP setup
@@ -144,6 +145,7 @@ pub fn suggest_command(cmd: &str) -> Option<&'static str> {
         "audio",
         "hermes",
         "mcp",
+        "data",
         "audit",
         "probe",
         "targets",
@@ -418,6 +420,15 @@ fn command_help_json(cmd: &str) -> Option<Value> {
                 "drives Chrome over WebSocket by default (navigator.webdriver stays false natively — zero page patches); OBU_TRANSPORT=pipe opts into the zero-port pipe transport instead"
             ]
         }),
+        "data" => json!({
+            "usage": "obu data",
+            "tool": null,
+            "examples": ["obu data"],
+            "notes": [
+                "newline-delimited JSON-RPC 2.0 on stdio (protocol 1) for a host application that brings its own locator engine (Onicode code mode): observe, perform, read, keyboard, navigate, tabs.*, dialog.policy, screenshot, obu.call",
+                "takes the same --host/--port and OBU_* environment as mcp; always WebSocket; Chrome launches lazily on the first request"
+            ]
+        }),
         "audit" => json!({
             "usage": "obu audit",
             "tool": null,
@@ -501,7 +512,7 @@ pub fn help_json(cmd: Option<&str>) -> Result<String> {
     let mut commands = serde_json::Map::new();
     for c in [
         "nav", "see", "act", "state", "run", "vision", "daemon", "stop", "help", "rb", "mcp",
-        "audit", "update", "doctor", "rollback", "version", "hermes",
+        "data", "audit", "update", "doctor", "rollback", "version", "hermes",
     ] {
         if let Some(d) = command_help_json(c) {
             commands.insert(c.to_string(), d);
@@ -942,6 +953,24 @@ automation flag is masked — lie-engine-style detectors can see the mask).
 Chrome launches lazily on the first tool call.
 "#
         }
+        "data" => {
+            r#"obu data — JSON-RPC for a host's locator engine (stdio)
+
+USAGE
+  obu data [--host H --port P]
+
+For a host application that brings its own locator engine (Onicode's code
+mode), not for agents: newline-delimited JSON-RPC 2.0, protocol 1. The
+host loads its page matcher with matcher.load; it runs in each tab's
+isolated world, and obu sends trusted input for every action (no
+JavaScript click). Methods: hello, matcher.load, observe, perform, read,
+keyboard, navigate, tabs.list, tabs.open, tabs.close, dialog.policy,
+screenshot, obu.call. Requests run concurrently; $/cancelRequest ends an
+observe early. Same --host/--port and OBU_* environment as mcp, always
+over WebSocket. Chrome launches lazily on the first request and closes
+when stdin does (a browser obu only attached to is left running).
+"#
+        }
         "audit" => {
             r#"obu audit — stealth audit
 
@@ -1041,7 +1070,7 @@ mod tests {
     fn every_command_has_help_text_and_json() {
         for c in [
             "nav", "see", "act", "state", "run", "vision", "daemon", "stop", "help", "rb", "mcp",
-            "audit", "update", "doctor", "rollback", "version",
+            "data", "audit", "update", "doctor", "rollback", "version",
         ] {
             let text = command_help_text(c).unwrap_or_else(|| panic!("{c} human help"));
             assert!(text.contains("USAGE"), "{c} help lacks USAGE");

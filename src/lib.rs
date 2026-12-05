@@ -20,6 +20,7 @@ pub mod audit;
 pub mod browser;
 pub mod cdp;
 pub mod cli;
+pub mod data;
 pub mod error;
 pub mod fingerprint;
 mod framing;

@@ -26,9 +26,9 @@ use std::time::Duration;
 
 mod edit;
 mod find;
-mod input;
+pub(crate) mod input;
 mod perform;
-mod upload;
+pub(crate) mod upload;
 mod verdict;
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ use crate::cdp::CdpSession;
 
 /// What the readback proved about an upload.
 #[derive(Debug, PartialEq)]
-pub(super) enum UploadCheck {
+pub(crate) enum UploadCheck {
     /// The input holds the file at its full size and a read succeeded.
     Delivered,
     /// Neither proven nor disproven; the reason goes into the verdict.
@@ -25,7 +25,7 @@ pub(super) enum UploadCheck {
 const READBACK_JS: &str = include_str!("js/upload_readback.js");
 
 /// Read back the input (`object_id`) that was just given `source`.
-pub(super) async fn readback(cdp: &CdpSession, object_id: &str, source: &Path) -> UploadCheck {
+pub(crate) async fn readback(cdp: &CdpSession, object_id: &str, source: &Path) -> UploadCheck {
     let Ok(size) = std::fs::metadata(source).map(|m| m.len()) else {
         return UploadCheck::Unverified("the source file can no longer be read".into());
     };

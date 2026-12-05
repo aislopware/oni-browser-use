@@ -19,6 +19,14 @@ impl Page {
         self.navigate_inner(url).await
     }
 
+    /// [`Page::navigate`] that always loads, even when the page is already at
+    /// `url` (`obu data`'s `reload` and same-URL `goto`).
+    pub(crate) async fn navigate_forced(&mut self, url: &str) -> Result<PageDelta> {
+        self.activate_if_needed().await?;
+        let _busy = BusyGuard::new(&self.is_busy, &self.last_action_epoch);
+        self.navigate_load(url, true).await
+    }
+
     /// Whether `navigate(url)` would skip the load because the page is
     /// already there.
     pub(crate) fn is_at(&self, url: &str) -> bool {
@@ -26,6 +34,10 @@ impl Page {
     }
 
     async fn navigate_inner(&mut self, url: &str) -> Result<PageDelta> {
+        self.navigate_load(url, false).await
+    }
+
+    async fn navigate_load(&mut self, url: &str, forced: bool) -> Result<PageDelta> {
         // R1: reject schemes that cannot load a page BEFORE any CDP work.
         // ftp://, javascript:, chrome:// etc. used to sail into
         // Page.navigate, where the browser silently refused: the driver
@@ -33,7 +45,7 @@ impl Page {
         // unchanged page as "already here". The gate answers instantly.
         validate_nav_url(url)?;
         // M16: Idempotent navigate \u{2014} if already on this URL, skip reload.
-        if already_here(&self.lpm, url) {
+        if !forced && already_here(&self.lpm, url) {
             let cap = capture(&self.cdp).await?;
             return Ok(self.lpm.ingest(cap));
         }

@@ -21,7 +21,7 @@ fn main() {
     // Initialize structured logging; respect RUST_LOG.
     // In MCP mode, default to warn only — info logs leak to the agent's
     // TUI via stderr. RUST_LOG still overrides if explicitly set.
-    let default_filter = if raw.iter().any(|a| a == "mcp") {
+    let default_filter = if raw.iter().any(|a| a == "mcp" || a == "data") {
         "warn"
     } else {
         "warn,obu=info"
@@ -227,12 +227,12 @@ fn run(args: Vec<String>, json_mode: bool) -> Result<()> {
     // Restore the default SIGPIPE for CLI-output commands so an early pipe
     // reader (`obu ... | head -1`) exits quietly instead of panicking —
     // Rust std ignores SIGPIPE, which turns EPIPE into a println! panic.
-    // NOT for `daemon`/`mcp`: they must survive client disconnects (their
-    // teardown still runs and their socket writes handle EPIPE as an error).
+    // NOT for `daemon`/`mcp`/`data`: they must survive client disconnects
+    // (their teardown still runs and their writes handle EPIPE as an error).
     #[cfg(unix)]
     {
         let effective = if help_after { "help" } else { cmd.as_str() };
-        if effective != "daemon" && effective != "mcp" {
+        if !keeps_sigpipe_ignored(effective) {
             unsafe {
                 libc::signal(libc::SIGPIPE, libc::SIG_DFL);
             }
@@ -301,8 +301,9 @@ fn run(args: Vec<String>, json_mode: bool) -> Result<()> {
     // (probe, see, act, etc.) still launch Chrome here as before.
     // Pipe mode launches its own Chrome inside cmd_mcp_pipe.
     // Update hub commands skip Chrome entirely.
-    let is_mcp = cmd == "mcp";
-    let launches_here = port == 0 && !use_pipe && !is_update_cmd && !is_mcp && !is_cli_cmd;
+    // `mcp` and `data` launch lazily, on their first request.
+    let is_stdio = is_stdio_server(&cmd);
+    let launches_here = port == 0 && !use_pipe && !is_update_cmd && !is_stdio && !is_cli_cmd;
     // The browser launched here is owned in-process: listen for termination
     // signals from before the launch on (see `with_browser_guard`).
     let mut signal = launches_here.then(|| {
@@ -361,6 +362,7 @@ fn run(args: Vec<String>, json_mode: bool) -> Result<()> {
         "-v" | "--version" => rt.block_on(obu::updater::run("version", &positional)),
         "mcp" if use_pipe => rt.block_on(cmd_mcp_pipe()),
         "mcp" => rt.block_on(cmd_mcp(&host, port)),
+        "data" => rt.block_on(obu::data::run(&host, port)),
         "audit" => rt.block_on(with_browser_guard(&mut browser, &mut signal, || {
             obu::audit::run_audit(&base)
         })),
@@ -434,7 +436,20 @@ fn is_debug_command(cmd: &str) -> bool {
 }
 
 fn is_known_command(cmd: &str) -> bool {
-    is_update_command(cmd) || is_cli_command(cmd) || is_debug_command(cmd) || cmd == "mcp"
+    is_update_command(cmd) || is_cli_command(cmd) || is_debug_command(cmd) || is_stdio_server(cmd)
+}
+
+/// The stdio servers: `mcp` (agents) and `data` (a host's locator engine).
+/// Both launch Chrome lazily, on their first request, never at startup.
+fn is_stdio_server(cmd: &str) -> bool {
+    matches!(cmd, "mcp" | "data")
+}
+
+/// Commands that keep Rust's ignored SIGPIPE: long-lived servers whose
+/// client may go away mid-write.
+#[cfg(unix)]
+fn keeps_sigpipe_ignored(cmd: &str) -> bool {
+    cmd == "daemon" || is_stdio_server(cmd)
 }
 
 /// Run a legacy debug command (probe/targets/audit) and ALWAYS shut the
@@ -548,4 +563,28 @@ async fn cmd_mcp_pipe() -> Result<()> {
     Err(obu::error::ObuError::Other(
         "pipe transport is Unix-only".into(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_is_a_lazy_stdio_server_beside_mcp() {
+        assert!(is_known_command("data"));
+        // Not the CLI arm: that would hand it to `obu::cli::run_cli`.
+        assert!(!is_cli_command("data"));
+        assert!(!is_update_command("data") && !is_debug_command("data"));
+        // Excluded from the eager launch, like `mcp`.
+        assert!(is_stdio_server("data") && is_stdio_server("mcp"));
+        assert!(!is_stdio_server("see"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn data_keeps_sigpipe_ignored() {
+        assert!(keeps_sigpipe_ignored("data"));
+        assert!(keeps_sigpipe_ignored("mcp") && keeps_sigpipe_ignored("daemon"));
+        assert!(!keeps_sigpipe_ignored("see"));
+    }
 }

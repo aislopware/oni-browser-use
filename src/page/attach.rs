@@ -296,9 +296,11 @@ impl Page {
         // G03: one-use dialog expectation, armed via `act dialog` and shared
         // with the dialog task below.
         let dialog_expect: Arc<Mutex<Option<DialogExpect>>> = Arc::new(Mutex::new(None));
+        let dialog_policy: Arc<Mutex<Option<DialogPolicy>>> = Arc::new(Mutex::new(None));
         let cdp_for_dialogs = cdp.clone();
         let dq = dialogs.clone();
         let dex = dialog_expect.clone();
+        let dpol = dialog_policy.clone();
         let initial_dialog_url = if initial_href.is_empty() {
             None
         } else {
@@ -392,6 +394,15 @@ impl Page {
                                     }
                                 }
                             }
+                        }
+                        // A standing policy answers what no expectation did.
+                        if via == "default"
+                            && kind != "beforeunload"
+                            && let Some(policy) = dpol.lock().ok().and_then(|p| p.clone())
+                        {
+                            accepted = policy.accept;
+                            prompt_to_send = policy.prompt_text.filter(|_| policy.accept);
+                            via = "policy".to_string();
                         }
                         let mut params = serde_json::json!({ "accept": accepted });
                         if let Some(pt) = &prompt_to_send {
@@ -953,6 +964,7 @@ impl Page {
             lpm,
             dialogs,
             dialog_expect,
+            dialog_policy,
             dialog_task: Some(dialog_task),
             in_flight,
             route,

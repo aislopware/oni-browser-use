@@ -1,6 +1,8 @@
-//! The browser's lifecycle for the stdio servers: the lazy launch, the
-//! idle timeout, the final teardown and first-run profile warming.
-//! Moved out of `mcp/server/boot.rs`.
+//! The browser's lifecycle for both stdio servers (`obu mcp`, `obu data`):
+//! lazy launch on the first call, relaunch after a dead Chrome or a changed
+//! lane, idle shutdown, the periodic login snapshot and the final teardown.
+//! Moved out of `mcp/server/{boot,serve}.rs`; the MCP loop keeps only the
+//! notes it writes about these events.
 
 #[cfg(unix)]
 use serde_json::json;
@@ -8,6 +10,192 @@ use serde_json::json;
 use crate::cdp::{CdpClient, CdpSession};
 use crate::error::{ObuError, Result};
 use crate::page::Page;
+
+/// Why [`Host::ensure`] (re)launched the browser. The MCP loop words its
+/// note from it; `obu data` reports none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Launch {
+    /// The first call of the session.
+    First,
+    /// The idle timer had closed the browser.
+    AfterIdle,
+    /// The owned browser died.
+    Crashed,
+    /// The lane or the launch settings changed under an owned browser,
+    /// which was closed. `lane_switched` says whether the lane itself did.
+    Drifted { lane_switched: bool },
+    /// The same, under a browser obu only attached to: it was left running.
+    Detached,
+}
+
+/// The browser one stdio server drives, and when it last did anything.
+pub(crate) struct Host {
+    use_pipe: bool,
+    host: String,
+    port: u16,
+    browser: Option<crate::browser::Browser>,
+    /// Fingerprint of the launch inputs the live browser started with.
+    launched: u64,
+    /// Set only when the idle timer actually closed Chrome.
+    idle_closed: bool,
+    last_activity: std::time::Instant,
+    last_snapshot: std::time::Instant,
+    idle_secs: u64,
+}
+
+/// What one idle tick did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Tick {
+    /// The owned browser exited on its own and was cleaned up.
+    pub exited: bool,
+    /// The idle timer closed the browser.
+    pub idled: bool,
+}
+
+const SNAPSHOT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl Host {
+    pub(crate) fn new(use_pipe: bool, host: &str, port: u16) -> Self {
+        Self {
+            use_pipe,
+            host: host.to_string(),
+            port,
+            browser: None,
+            launched: 0,
+            idle_closed: false,
+            last_activity: std::time::Instant::now(),
+            last_snapshot: std::time::Instant::now(),
+            idle_secs: idle_timeout_secs(),
+        }
+    }
+
+    /// Make sure a browser is up for a call. `page_live` says whether the
+    /// caller's page is still connected. Returns the new page and why it was
+    /// launched, or `None` when the live session stays. The drift check
+    /// re-reads the lane and config on every call: `rb on|off` must take
+    /// effect on a long-lived session, not when its browser happens to die.
+    pub(crate) async fn ensure(&mut self, page_live: bool) -> Result<Option<(Page, Launch)>> {
+        let lane_switched = crate::realbrowser::refresh_lane();
+        let session_live = self.browser.is_some() || page_live;
+        let drifted = crate::realbrowser::session_drifted(
+            session_live,
+            lane_switched,
+            crate::realbrowser::launch_fingerprint(),
+            self.launched,
+        );
+        if !drifted && page_live {
+            return Ok(None);
+        }
+        let why = if self.browser.is_some() {
+            if drifted {
+                eprintln!("[obu] lane/settings changed — relaunching Chrome");
+            } else {
+                eprintln!("[obu] browser connection lost, relaunching...");
+            }
+            if let Some(b) = self.browser.take() {
+                shutdown_browser(b).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            if drifted {
+                Launch::Drifted { lane_switched }
+            } else {
+                Launch::Crashed
+            }
+        } else if drifted {
+            // Attach session (never owned): the user's browser is not ours
+            // to close; the launch below opens what the lane now calls for.
+            eprintln!("[obu] lane/settings changed — detaching from the attached browser");
+            Launch::Detached
+        } else if std::mem::take(&mut self.idle_closed) {
+            Launch::AfterIdle
+        } else {
+            eprintln!("[obu] launching Chrome (first tool call)...");
+            Launch::First
+        };
+        let page = self.launch().await?;
+        Ok(Some((page, why)))
+    }
+
+    async fn launch(&mut self) -> Result<Page> {
+        let (page, browser) = launch_browser(self.use_pipe, &self.host, self.port).await?;
+        self.browser = browser;
+        self.launched = crate::realbrowser::launch_fingerprint();
+        Ok(page)
+    }
+
+    /// A call finished: the idle timer starts over.
+    pub(crate) fn touch(&mut self) {
+        self.last_activity = std::time::Instant::now();
+    }
+
+    /// The periodic housekeeping between calls: reap an owned browser that
+    /// exited on its own (no `<defunct>` child, `sess-<pid>` cleaned up at
+    /// once), snapshot live logins every minute, and close the browser after
+    /// `OBU_IDLE_TIMEOUT` of no calls. `page` is the session's page, if any,
+    /// for the login snapshot.
+    pub(crate) async fn tick(&mut self, page: Option<&Page>) -> Tick {
+        let mut tick = Tick::default();
+        if self.browser.as_mut().is_some_and(|b| b.has_exited()) {
+            eprintln!("[obu] owned browser exited externally — cleaning up session");
+            if let Some(b) = self.browser.take() {
+                shutdown_browser(b).await;
+            }
+            tick.exited = true;
+            return tick;
+        }
+        // The authoritative live cookie store (CDP), never a hot copy of the
+        // on-disk profile: copying a live profile tears its SQLite.
+        if self.browser.is_some() && self.last_snapshot.elapsed() >= SNAPSHOT_INTERVAL {
+            if let Some(p) = page
+                && !p.cdp_ref().is_closed()
+            {
+                snapshot_logins(p).await;
+            }
+            self.last_snapshot = std::time::Instant::now();
+        }
+        if self.idle_secs > 0
+            && self.browser.is_some()
+            && self.last_activity.elapsed().as_secs() > self.idle_secs
+            && crate::realbrowser::should_idle_shutdown()
+        {
+            eprintln!(
+                "[obu] idle timeout ({}s), shutting down Chrome to save memory",
+                self.idle_secs
+            );
+            if let Some(b) = self.browser.take() {
+                if let Some(p) = page {
+                    snapshot_logins(p).await;
+                }
+                shutdown_browser(b).await;
+            }
+            self.idle_closed = true;
+            tick.idled = true;
+        }
+        tick
+    }
+
+    /// The final teardown: persist live logins, then close an owned browser
+    /// gracefully (flushes the session profile). A browser obu only attached
+    /// to is left running.
+    pub(crate) async fn shutdown(&mut self, page: Option<&Page>) {
+        if let Some(b) = self.browser.take() {
+            if let Some(p) = page {
+                snapshot_logins(p).await;
+            }
+            shutdown_browser(b).await;
+        }
+    }
+}
+
+/// Never on the real lane: that cookie store is not ours.
+async fn snapshot_logins(page: &Page) {
+    if crate::realbrowser::real_lane() {
+        return;
+    }
+    if let Err(e) = crate::logins::snapshot(page.cdp_ref()).await {
+        eprintln!("[obu] login snapshot failed: {e}");
+    }
+}
 
 /// Attach to the first page target over the browser-level pipe connection.
 /// Creates a fresh tab when none exists (restored-session edge cases).
