@@ -424,6 +424,17 @@ impl Obu {
         seen["nodes"][0]["h"].as_str().unwrap().to_string()
     }
 
+    /// The handle of the one element `steps` match (a `contentFrame()` locator, say).
+    fn handle_steps(&self, steps: Value) -> (String, Value) {
+        let seen = self.ok(
+            "observe",
+            json!({ "expr": { "steps": steps }, "waitMs": 0 }),
+        );
+        assert_eq!(seen["total"], 1, "{seen}");
+        let node = seen["nodes"][0].clone();
+        (node["h"].as_str().unwrap().to_string(), node)
+    }
+
     /// A value from the page's own world (`act eval`, JSON mode).
     fn eval(&self, js: &str) -> Value {
         let out = self.ok(
@@ -1503,4 +1514,191 @@ fn unknown_methods_and_bad_lines_get_json_rpc_errors() {
     // A notification gets no reply; the next request still does.
     obu.notify("$/cancelRequest", json!({ "id": 999 }));
     assert_eq!(obu.ok("hello", json!({ "protocol": 1 }))["protocol"], 1);
+}
+
+// ---------------------------------------------------------------------------
+// Same-origin frames (spec-ui §2.3 "Frames"): `contentFrame()` steps
+// ---------------------------------------------------------------------------
+
+/// `#f` (same origin, `srcdoc`) at (60, 80) with a 4px border and 6px padding,
+/// holding a click-counting button at (30, 20) in the frame; a veil over it.
+const FRAMED: &str = r#"<!doctype html><title>framed</title><style>body{margin:0}</style>
+<iframe id="f" style="position:absolute;left:60px;top:80px;width:300px;height:200px;border:4px solid #000;padding:6px"
+  srcdoc="<style>body{margin:0}</style><button id='b' style='position:absolute;left:30px;top:20px;width:100px;height:40px' onclick='window.clicks=(window.clicks||0)+1'>Pay</button>"></iframe>
+<div id="veil" style="position:fixed;left:0;top:0;width:500px;height:400px;background:rgba(0,0,0,.2)"
+  onclick="window.veilClicks=(window.veilClicks||0)+1"></div>"#;
+
+fn in_frame(frame: &str, then: Value) -> Value {
+    json!([{ "k": "css", "selector": frame }, { "k": "frame" }, then])
+}
+
+#[test]
+fn framed_target_under_a_veil_refuses_then_clicks() {
+    let Some(browser) = Browser::start() else {
+        return;
+    };
+    let site = Site::serve(&[("/", FRAMED)]);
+    let obu = Obu::attached(&browser);
+    obu.goto(&site.url("/"));
+    let (h, node) = obu.handle_steps(in_frame("#f", json!({ "k": "css", "selector": "#b" })));
+    // The box is in the top viewport: 60 + 4 + 6 + 30, 80 + 4 + 6 + 20.
+    assert_eq!(node["box"], json!([100, 110, 100, 40]), "{node}");
+    let error = obu.err("perform", json!({ "h": h, "action": "click", "args": {} }));
+    assert_eq!(data_code(&error), "COVERED", "{error}");
+    assert_eq!(error["data"]["dispatched"], "no");
+    assert!(
+        error["data"]["by"]
+            .as_str()
+            .unwrap_or("")
+            .contains("div#veil"),
+        "{error}"
+    );
+    let frame_clicks = "document.getElementById('f').contentWindow.clicks || 0";
+    assert_eq!(obu.eval(frame_clicks), json!(0));
+    assert_eq!(obu.eval("window.veilClicks || 0"), json!(0));
+    obu.eval("(document.getElementById('veil').remove(), true)");
+    obu.ok("perform", json!({ "h": h, "action": "click", "args": {} }));
+    assert_eq!(obu.eval(frame_clicks), json!(1));
+}
+
+#[test]
+fn nested_frame_target_clicks_at_its_point() {
+    let Some(browser) = Browser::start() else {
+        return;
+    };
+    // The button sits at (10, 10) in #inner, at (40, 30) in #outer, at (60, 80):
+    // (110, 120) on the page. A decoy covers the frame-relative point.
+    let site = Site::serve(&[(
+        "/",
+        r#"<!doctype html><title>nested</title><style>body{margin:0}</style>
+        <button id="decoy" style="position:absolute;left:0;top:0;width:60px;height:80px"
+          onclick="window.decoyClicks=(window.decoyClicks||0)+1">x</button>
+        <iframe id="outer" style="position:absolute;left:60px;top:80px;width:300px;height:200px;border:0"
+          srcdoc="<style>body{margin:0}</style><iframe id='inner' style='position:absolute;left:40px;top:30px;width:200px;height:120px;border:0'
+            srcdoc='<style>body{margin:0}</style><button id=&quot;b&quot; style=&quot;position:absolute;left:10px;top:10px;width:80px;height:30px&quot; onclick=&quot;window.clicks=(window.clicks||0)+1&quot;>Go</button>'></iframe>"></iframe>"#,
+    )]);
+    let obu = Obu::attached(&browser);
+    obu.goto(&site.url("/"));
+    let steps = json!([
+        { "k": "css", "selector": "#outer" }, { "k": "frame" },
+        { "k": "css", "selector": "#inner" }, { "k": "frame" },
+        { "k": "css", "selector": "#b" },
+    ]);
+    let (h, node) = obu.handle_steps(steps);
+    assert_eq!(node["box"], json!([110, 120, 80, 30]), "{node}");
+    obu.ok("perform", json!({ "h": h, "action": "click", "args": {} }));
+    let inner =
+        "document.getElementById('outer').contentDocument.getElementById('inner').contentWindow";
+    assert_eq!(obu.eval(&format!("{inner}.clicks || 0")), json!(1));
+    assert_eq!(obu.eval("window.decoyClicks || 0"), json!(0));
+}
+
+#[test]
+fn fill_in_a_frame_input() {
+    let Some(browser) = Browser::start() else {
+        return;
+    };
+    let site = Site::serve(&[(
+        "/",
+        r#"<!doctype html><title>fill</title>
+        <iframe id="f" srcdoc="<input id='i' value='old'><script>window.events=[];
+          document.getElementById('i').addEventListener('input', e => events.push(e.target.value));</script>"></iframe>"#,
+    )]);
+    let obu = Obu::attached(&browser);
+    obu.goto(&site.url("/"));
+    let (h, _) = obu.handle_steps(in_frame("#f", json!({ "k": "css", "selector": "#i" })));
+    let done = obu.ok(
+        "perform",
+        json!({ "h": h, "action": "fill", "args": { "value": "new" } }),
+    );
+    assert_eq!(done["readback"], json!("new"), "{done}");
+    let read = obu.ok("read", json!({ "h": h, "what": "inputValue" }));
+    assert_eq!(read["value"], json!("new"), "{read}");
+    assert_eq!(
+        obu.eval("document.getElementById('f').contentWindow.events"),
+        json!(["new"])
+    );
+}
+
+#[test]
+fn iframe_added_later_is_observed() {
+    let Some(browser) = Browser::start() else {
+        return;
+    };
+    let site = Site::serve(&[(
+        "/",
+        r#"<!doctype html><title>later</title>
+        <script>addEventListener('add', () => setTimeout(() => {
+          const f = document.createElement('iframe');
+          f.id = 'f';
+          f.srcdoc = "<button id='b'>Late</button>";
+          document.body.append(f);
+        }, 600));</script>"#,
+    )]);
+    let obu = Obu::attached(&browser);
+    obu.goto(&site.url("/"));
+    let expr = json!({ "steps": in_frame("#f", json!({ "k": "css", "selector": "#b" })) });
+    let before = obu.ok("observe", json!({ "expr": expr, "waitMs": 0 }));
+    assert_eq!(before["total"], 0, "{before}");
+    let wait = obu.send(
+        "observe",
+        json!({ "expr": expr, "sinceRev": before["rev"], "waitMs": 20000 }),
+    );
+    obu.eval("(dispatchEvent(new Event('add')), true)");
+    let started = Instant::now();
+    let reply = obu.wait(wait, Duration::from_secs(30));
+    let after = &reply["result"];
+    assert_eq!(after["total"], 1, "{reply}");
+    assert_eq!(after["nodes"][0]["text"], "Late", "{reply}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn frame_navigation_stales_its_handles() {
+    let Some(browser) = Browser::start() else {
+        return;
+    };
+    let site = Site::serve(&[(
+        "/",
+        r#"<!doctype html><title>nav</title><iframe id="f" srcdoc="<p id='p'>first</p>"></iframe>"#,
+    )]);
+    let obu = Obu::attached(&browser);
+    obu.goto(&site.url("/"));
+    let steps = in_frame("#f", json!({ "k": "css", "selector": "#p" }));
+    let (old, _) = obu.handle_steps(steps.clone());
+    obu.eval(
+        "new Promise(done => { const f = document.getElementById('f');
+          f.addEventListener('load', () => done(true), { once: true });
+          f.srcdoc = \"<p id='p'>second</p>\"; })",
+    );
+    let error = obu.err("read", json!({ "h": old, "what": "textContent" }));
+    assert_eq!(data_code(&error), "NODE_STALE", "{error}");
+    let (new, node) = obu.handle_steps(steps);
+    assert_ne!(new, old);
+    assert_eq!(node["text"], "second", "{node}");
+}
+
+#[test]
+fn content_frame_over_a_cross_origin_frame_matches_nothing() {
+    let Some(browser) = Browser::start() else {
+        return;
+    };
+    let site = Site::serve(&[("/inner", r#"<!doctype html><button id="b">Hi</button>"#)]);
+    // `localhost` and `127.0.0.1` are different origins.
+    let page = format!(
+        r#"<!doctype html><title>x</title><iframe id="f" src="http://localhost:{}/inner"></iframe>"#,
+        site.port
+    );
+    let outer = Site::serve(&[("/", page.as_str())]);
+    let obu = Obu::attached(&browser);
+    obu.goto(&outer.url("/"));
+    let seen = obu.ok(
+        "observe",
+        json!({ "expr": { "steps": in_frame("#f", json!({ "k": "css", "selector": "#b" })) }, "waitMs": 0 }),
+    );
+    assert_eq!(seen["total"], 0, "{seen}");
 }
