@@ -180,7 +180,7 @@ pub(crate) async fn dispatch_mouse_click(
     dispatch_mouse_click_bounded_opts(cdp, x, y, last_mouse, None, MouseClickOpts::default()).await
 }
 
-pub(super) async fn dispatch_mouse_click_opts(
+pub(crate) async fn dispatch_mouse_click_opts(
     cdp: &CdpSession,
     x: f64,
     y: f64,

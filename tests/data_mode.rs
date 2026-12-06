@@ -1707,6 +1707,92 @@ fn content_frame_over_a_cross_origin_frame_matches_nothing() {
 // The final review's cases
 // ---------------------------------------------------------------------------
 
+const COUNTED: &str = r#"<button id="b" style="width:200px;height:100px"
+  onclick="window.clicks=(window.clicks||0)+1">Go</button>"#;
+
+#[test]
+fn partly_shown_targets_take_the_click_inside_their_shown_part() {
+    let Some(browser) = Browser::start() else {
+        return;
+    };
+    let site = Site::serve(&[
+        (
+            "/fold",
+            &format!(
+                r#"<!doctype html><title>fold</title><body style="margin:0">
+                <div style="height:calc(100vh - 30px)"></div>{COUNTED}<div style="height:2000px"></div>"#
+            ),
+        ),
+        (
+            "/scroller",
+            &format!(
+                r#"<!doctype html><title>scroller</title><body style="margin:0">
+                <div style="height:200px;overflow:auto;border:1px solid">
+                <div style="height:300px"></div>{COUNTED}</div><div style="height:300px">below</div>"#
+            ),
+        ),
+    ]);
+    let obu = Obu::attached(&browser);
+    for page in ["/fold", "/scroller"] {
+        obu.goto(&site.url(page));
+        let h = obu.handle("#b");
+        obu.ok("perform", json!({ "h": h, "action": "click", "args": {} }));
+        assert_eq!(obu.eval("window.clicks || 0"), json!(1), "{page}");
+    }
+}
+
+#[test]
+fn the_press_lands_on_the_point_the_hit_test_took() {
+    let Some(browser) = Browser::start() else {
+        return;
+    };
+    // A veil over all of the button but a 4 px hole at its centre: only the
+    // probed point is the button's.
+    let veil = |style: &str| {
+        format!(
+            r#"<div style="position:absolute;background:rgba(0,0,0,.2);{style}"
+            onclick="window.veilClicks=(window.veilClicks||0)+1"></div>"#
+        )
+    };
+    let html = format!(
+        r#"<!doctype html><title>hole</title><body style="margin:0">
+        <button id="b" style="position:absolute;left:100px;top:100px;width:200px;height:100px"
+          onclick="window.clicks=(window.clicks||0)+1">Go</button>{}{}{}{}"#,
+        veil("left:100px;top:100px;width:200px;height:48px"),
+        veil("left:100px;top:152px;width:200px;height:48px"),
+        veil("left:100px;top:148px;width:98px;height:4px"),
+        veil("left:202px;top:148px;width:98px;height:4px"),
+    );
+    let site = Site::serve(&[("/", &html)]);
+    let obu = Obu::attached(&browser);
+    obu.goto(&site.url("/"));
+    for _ in 0..8 {
+        let h = obu.handle("#b");
+        obu.ok("perform", json!({ "h": h, "action": "click", "args": {} }));
+    }
+    assert_eq!(obu.eval("window.veilClicks || 0"), json!(0));
+    assert_eq!(obu.eval("window.clicks || 0"), json!(8));
+}
+
+#[test]
+fn a_check_that_did_not_toggle_says_the_click_may_have_landed() {
+    let Some(browser) = Browser::start() else {
+        return;
+    };
+    let site = Site::serve(&[(
+        "/",
+        r#"<!doctype html><title>stuck</title>
+        <input id="c" type="checkbox" onclick="event.preventDefault();window.clicks=(window.clicks||0)+1">"#,
+    )]);
+    let obu = Obu::attached(&browser);
+    obu.goto(&site.url("/"));
+    let h = obu.handle("#c");
+    let error = obu.err("perform", json!({ "h": h, "action": "check", "args": {} }));
+    assert_eq!(data_code(&error), "NOT_TOGGLED", "{error}");
+    assert_eq!(error["data"]["dispatched"], "unknown", "{error}");
+    assert_eq!(obu.eval("window.clicks || 0"), json!(1));
+}
+
 #[test]
 fn cancel_stops_press_sequentially_between_keys() {
     let Some(browser) = Browser::start() else {

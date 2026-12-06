@@ -21,7 +21,7 @@ use super::serve::{cancelled, unless_cancelled};
 use super::session::Session;
 use super::tabs::Tab;
 use crate::action::input::{
-    MouseClickOpts, char_to_key_code, dispatch_key, dispatch_mouse_click_in_box_opts,
+    MouseClickOpts, char_to_key_code, dispatch_key, dispatch_mouse_click_opts,
     dispatch_mouse_move_bounded, key_event, named_key,
 };
 use crate::action::upload::{UploadCheck, readback};
@@ -233,23 +233,28 @@ pub(super) async fn perform(
     Ok(out)
 }
 
-/// Where the page says to dispatch, after its checks passed.
+/// Where the page says to press, after its checks passed: the point its hit
+/// test took, inside the part of the target that shows.
 struct Probe {
-    box_: [f64; 4],
+    x: f64,
+    y: f64,
 }
 
 async fn probe(session: &Session, tab: &Tab, h: &str, action: &str) -> Result<Probe, DataError> {
     let value = element_call(session, tab, "probe", json!({ "h": h, "action": action })).await?;
-    let box_ = value
-        .get("box")
-        .and_then(Value::as_array)
-        .filter(|b| b.len() == 4)
-        .and_then(|b| {
-            let n: Vec<f64> = b.iter().filter_map(Value::as_f64).collect();
-            <[f64; 4]>::try_from(n).ok()
-        })
-        .ok_or_else(|| DataError::new("BAD_MATCHER", "the matcher's probe returned no box"))?;
-    Ok(Probe { box_ })
+    let coordinate = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+    };
+    match (coordinate("x"), coordinate("y")) {
+        (Some(x), Some(y)) => Ok(Probe { x, y }),
+        _ => Err(DataError::new(
+            "BAD_MATCHER",
+            "the matcher's probe returned no point",
+        )),
+    }
 }
 
 /// A by-value matcher call on one element. A gone document means a stale
@@ -307,6 +312,8 @@ async fn target(session: &Session, tab: &Tab, h: &str, purpose: &str) -> Result<
 }
 
 /// Step 6: the input itself. Returns the action's readback.
+/// The pointer lands on the probe's point (±0.8 px), not anywhere in the box:
+/// only that point passed the hit test.
 async fn dispatch(
     session: &Session,
     tab: &Arc<Tab>,
@@ -316,22 +323,19 @@ async fn dispatch(
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<Option<Value>, DataError> {
     let cdp = &tab.cdp;
+    let (x, y) = (probe.x, probe.y);
     match act {
         Act::Click(opts) => {
             mouse(tab, |cdp, lm| {
-                dispatch_mouse_click_in_box_opts(cdp, probe.box_, lm, *opts)
+                dispatch_mouse_click_opts(cdp, x, y, lm, *opts)
             })
             .await?;
             Ok(None)
         }
         Act::Hover => {
-            let center = (
-                probe.box_[0] + probe.box_[2] / 2.0,
-                probe.box_[1] + probe.box_[3] / 2.0,
-            );
             let mut queued = false;
             mouse(tab, |cdp, lm| async move {
-                dispatch_mouse_move_bounded(cdp, center, lm, Some(probe.box_), &mut queued)
+                dispatch_mouse_move_bounded(cdp, (x, y), lm, None, &mut queued)
                     .await
                     .map(|_| ())
             })
@@ -341,20 +345,21 @@ async fn dispatch(
         Act::Check(want) => {
             let opts = MouseClickOpts::default();
             mouse(tab, |cdp, lm| {
-                dispatch_mouse_click_in_box_opts(cdp, probe.box_, lm, opts)
+                dispatch_mouse_click_opts(cdp, x, y, lm, opts)
             })
             .await?;
             let now = checked(session, tab, h)
                 .await
                 .map_err(|e| e.dispatched(Dispatched::Unknown))?;
             if now != *want {
-                // Refusal shape, as the host's contract has it: the engine
-                // reads `NOT_TOGGLED` as the click not taking.
+                // The click was sent: the host must not take this for a
+                // refusal and click again.
                 return Err(DataError::new(
                     "NOT_TOGGLED",
                     "clicked, but the checked state did not change",
                 )
-                .with_detail("clicked; the checked state did not change"));
+                .with_detail("clicked; the checked state did not change")
+                .dispatched(Dispatched::Unknown));
             }
             Ok(Some(json!(now)))
         }
