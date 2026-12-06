@@ -10,8 +10,14 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum ObuError {
     /// A CDP command returned a protocol-level error (non-zero code).
+    /// `data` is the error's own `data` member when the endpoint sent one
+    /// (a host bridge's `data.code`); it never reaches `Display`.
     #[error("CDP error ({code}) {message}")]
-    Cdp { code: i64, message: String },
+    Cdp {
+        code: i64,
+        message: String,
+        data: Option<serde_json::Value>,
+    },
 
     /// The WebSocket transport to the browser failed or was closed.
     /// Client-side by nature: the browser connection broke, the page did

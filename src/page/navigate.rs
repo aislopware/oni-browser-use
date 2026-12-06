@@ -19,6 +19,19 @@ impl Page {
         self.navigate_inner(url).await
     }
 
+    /// [`Page::navigate`] that always loads, even when the page is already at
+    /// `url` (`obu data`'s `goto`). With `until`, it answers once the new
+    /// document gets there, skipping the settle, consent and block pass.
+    pub(crate) async fn navigate_forced(
+        &mut self,
+        url: &str,
+        until: Option<WaitUntil>,
+    ) -> Result<PageDelta> {
+        self.activate_if_needed().await?;
+        let _busy = BusyGuard::new(&self.is_busy, &self.last_action_epoch);
+        self.navigate_load(url, true, until).await
+    }
+
     /// Whether `navigate(url)` would skip the load because the page is
     /// already there.
     pub(crate) fn is_at(&self, url: &str) -> bool {
@@ -26,6 +39,15 @@ impl Page {
     }
 
     async fn navigate_inner(&mut self, url: &str) -> Result<PageDelta> {
+        self.navigate_load(url, false, None).await
+    }
+
+    async fn navigate_load(
+        &mut self,
+        url: &str,
+        forced: bool,
+        until: Option<WaitUntil>,
+    ) -> Result<PageDelta> {
         // R1: reject schemes that cannot load a page BEFORE any CDP work.
         // ftp://, javascript:, chrome:// etc. used to sail into
         // Page.navigate, where the browser silently refused: the driver
@@ -33,7 +55,7 @@ impl Page {
         // unchanged page as "already here". The gate answers instantly.
         validate_nav_url(url)?;
         // M16: Idempotent navigate \u{2014} if already on this URL, skip reload.
-        if already_here(&self.lpm, url) {
+        if !forced && already_here(&self.lpm, url) {
             let cap = capture(&self.cdp).await?;
             return Ok(self.lpm.ingest(cap));
         }
@@ -219,6 +241,10 @@ impl Page {
                 let _ = self.recapture().await;
                 return Err(crate::error::ObuError::Other(msg));
             }
+        }
+        if let Some(until) = until {
+            wait_until(&self.cdp, until, Duration::from_secs(10)).await?;
+            return self.recapture().await.map(|d| landed(d, from_unanswered));
         }
         wait_for_load(&self.cdp, Duration::from_secs(10)).await?;
         _t("load");

@@ -117,7 +117,7 @@ impl Default for MouseClickOpts {
     }
 }
 
-pub(super) async fn dispatch_mouse_move_bounded(
+pub(crate) async fn dispatch_mouse_move_bounded(
     cdp: &CdpSession,
     target: (f64, f64),
     last_mouse: &Arc<std::sync::Mutex<Option<(f64, f64)>>>,
@@ -180,7 +180,7 @@ pub(crate) async fn dispatch_mouse_click(
     dispatch_mouse_click_bounded_opts(cdp, x, y, last_mouse, None, MouseClickOpts::default()).await
 }
 
-pub(super) async fn dispatch_mouse_click_opts(
+pub(crate) async fn dispatch_mouse_click_opts(
     cdp: &CdpSession,
     x: f64,
     y: f64,
@@ -190,7 +190,7 @@ pub(super) async fn dispatch_mouse_click_opts(
     dispatch_mouse_click_bounded_opts(cdp, x, y, last_mouse, None, opts).await
 }
 
-pub(super) async fn dispatch_mouse_click_in_box_opts(
+pub(crate) async fn dispatch_mouse_click_in_box_opts(
     cdp: &CdpSession,
     box_: [f64; 4],
     last_mouse: &Arc<std::sync::Mutex<Option<(f64, f64)>>>,
@@ -478,7 +478,7 @@ pub(super) fn parse_key_combo(input: &str) -> std::result::Result<Option<KeyComb
 }
 
 /// Named keys (case-insensitive) -> (key name, code, windowsVirtualKeyCode).
-pub(super) fn named_key(key: &str) -> Option<(&'static str, &'static str, u32)> {
+pub(crate) fn named_key(key: &str) -> Option<(&'static str, &'static str, u32)> {
     match key.to_ascii_lowercase().as_str() {
         "enter" => Some(("Enter", "Enter", 13)),
         "tab" => Some(("Tab", "Tab", 9)),
@@ -514,7 +514,7 @@ pub(super) fn named_key(key: &str) -> Option<(&'static str, &'static str, u32)> 
 }
 
 /// Build one CDP key event.
-pub(super) fn key_event(
+pub(crate) fn key_event(
     kind: &str,
     key: &str,
     code: &str,
@@ -661,7 +661,7 @@ fn shortcut_commands(combo: &KeyCombo, macos: bool) -> Option<Vec<String>> {
 
 /// Dispatch a key press (keyDown + keyUp) via `Input.dispatchKeyEvent`.
 /// Accepts single characters, named keys, and chords ("Control+a").
-pub(super) async fn dispatch_key(cdp: &CdpSession, key: &str) -> Result<()> {
+pub(crate) async fn dispatch_key(cdp: &CdpSession, key: &str) -> Result<()> {
     if let Some(combo) = parse_key_combo(key).map_err(ObuError::Other)? {
         let commands = shortcut_commands(&combo, cfg!(target_os = "macos"));
         return dispatch_combo(cdp, &combo, commands).await;
@@ -893,7 +893,7 @@ pub(super) async fn type_per_char(cdp: &CdpSession, text: &str) -> bool {
 /// old map gave symbols code:"Unidentified" and vk:<unicode codepoint> —
 /// a synthetic signature no real keyboard produces. Non-ASCII returns
 /// VK 229 (IME composition), matching real IME input.
-pub(super) fn char_to_key_code(ch: char) -> (String, u32, bool) {
+pub(crate) fn char_to_key_code(ch: char) -> (String, u32, bool) {
     if !ch.is_ascii() {
         return ("Unidentified".to_string(), 229, false);
     }

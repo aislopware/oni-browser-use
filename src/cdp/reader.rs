@@ -55,6 +55,9 @@ const RAN_SLOT: &str = "Symbol.for('r')";
 pub(super) struct Reader {
     /// Object id of the reader world's `globalThis` in the current document.
     anchor: Mutex<Option<String>>,
+    /// Held while an anchor is made: concurrent first calls share one world
+    /// instead of each making its own and keeping whichever finished last.
+    making: tokio::sync::Mutex<()>,
     /// The target has no frame to make a world in (a worker): stop asking.
     unavailable: AtomicBool,
     calls: AtomicU64,
@@ -64,6 +67,29 @@ impl Reader {
     /// Reads go to the reader world (the target has frames to make one in).
     pub(super) fn apart(&self) -> bool {
         !self.unavailable.load(Ordering::Relaxed)
+    }
+
+    fn known(&self) -> Option<String> {
+        self.anchor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The current document's anchor, made by one caller at a time.
+    async fn current(&self, cdp: &CdpSession, budget: Budget) -> Result<String> {
+        if let Some(object) = self.known() {
+            return Ok(object);
+        }
+        let _making = tokio::time::timeout(budget.left()?, self.making.lock())
+            .await
+            .map_err(|_| ObuError::Timeout(budget.total))?;
+        if let Some(object) = self.known() {
+            return Ok(object);
+        }
+        let object = anchor(cdp, budget).await?;
+        *self.anchor.lock().unwrap_or_else(|e| e.into_inner()) = Some(object.clone());
+        Ok(object)
     }
 }
 
@@ -258,28 +284,17 @@ pub(super) async fn evaluate(
     // Two rounds: the remembered anchor, then a fresh one if that document
     // is gone. A gone anchor means the function never started.
     for _ in 0..2 {
-        let known = reader
-            .anchor
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let object = match known {
-            Some(object) => object,
-            None => match anchor(cdp, budget).await {
-                Ok(object) => {
-                    *reader.anchor.lock().unwrap_or_else(|e| e.into_inner()) = Some(object.clone());
-                    object
+        let object = match reader.current(cdp, budget).await {
+            Ok(object) => object,
+            Err(e @ (ObuError::Closed | ObuError::Timeout(_))) => return Err(e),
+            Err(e) => {
+                // No Page domain on this target (a worker): there is one
+                // world, and asking again would cost two commands a read.
+                if matches!(&e, ObuError::Cdp { code: -32601, .. }) {
+                    reader.unavailable.store(true, Ordering::Relaxed);
                 }
-                Err(e @ (ObuError::Closed | ObuError::Timeout(_))) => return Err(e),
-                Err(e) => {
-                    // No Page domain on this target (a worker): there is one
-                    // world, and asking again would cost two commands a read.
-                    if matches!(&e, ObuError::Cdp { code: -32601, .. }) {
-                        reader.unavailable.store(true, Ordering::Relaxed);
-                    }
-                    return in_page(params, budget.left()?).await;
-                }
-            },
+                return in_page(params, budget.left()?).await;
+            }
         };
         if let Some(obj) = function.as_object_mut() {
             obj.insert("objectId".into(), Value::String(object.clone()));
@@ -308,6 +323,61 @@ pub(super) async fn evaluate(
     // The document changed under both rounds; the page's world answers for
     // whatever is there now, as it always did.
     in_page(params, budget.left()?).await
+}
+
+/// One expression in the reader world, with no way back to the page's world
+/// and no second run: what `obu data` evaluates its page matcher with.
+///
+/// It differs from [`evaluate`] in two ways. A gone anchor (the document
+/// changed since the world was made) or a document destroyed under the call
+/// is returned to the caller as the error it is — never answered by the
+/// page's world, never re-run — so a caller waiting on the page sees every
+/// navigation. And a target without a reader world (a worker, or
+/// `OBU_MAIN_WORLD=1`) is refused outright instead of falling back.
+/// A fresh anchor is made only when none is known: nothing ran before it.
+pub(crate) async fn evaluate_strict(
+    cdp: &CdpSession,
+    expression: &str,
+    await_promise: bool,
+    return_by_value: bool,
+    timeout: Duration,
+) -> Result<Value> {
+    let Some(reader) = cdp.reader().filter(|r| r.apart()) else {
+        return Err(ObuError::Other(
+            "reader world unavailable: this target cannot run the page matcher apart from the page"
+                .into(),
+        ));
+    };
+    let budget = Budget::new(timeout);
+    let object = reader.current(cdp, budget).await?;
+    let call = reader.calls.fetch_add(1, Ordering::Relaxed) + 1;
+    let reply = cdp
+        .raw(
+            "Runtime.callFunctionOn",
+            Some(json!({
+                "objectId": object,
+                "functionDeclaration": as_function(expression, call),
+                "awaitPromise": await_promise,
+                "returnByValue": return_by_value,
+            })),
+            budget.left()?,
+        )
+        .await;
+    if let Err(e) = &reply
+        && (anchor_gone(e) || CdpSession::is_stale_context_err(e))
+    {
+        let mut slot = reader.anchor.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_deref() == Some(object.as_str()) {
+            *slot = None;
+        }
+    }
+    reply
+}
+
+/// The document a reader-world call ran in (or was about to) is gone: a
+/// navigation, a bfcache restore, a closed frame.
+pub(crate) fn document_gone(e: &ObuError) -> bool {
+    anchor_gone(e) || CdpSession::is_stale_context_err(e)
 }
 
 #[cfg(test)]
@@ -365,6 +435,7 @@ mod tests {
         let gone = |m: &str| ObuError::Cdp {
             code: -32000,
             message: m.into(),
+            data: None,
         };
         assert!(anchor_gone(&gone("Cannot find context with specified id")));
         assert!(anchor_gone(&gone("Could not find object with given id")));
@@ -373,5 +444,70 @@ mod tests {
         assert!(!anchor_gone(&gone("Execution context was destroyed.")));
         assert!(!anchor_gone(&ObuError::Timeout(Duration::from_secs(1))));
         assert!(!anchor_gone(&ObuError::Closed));
+    }
+
+    /// A page session on a fake browser that makes each isolated world
+    /// slowly and counts them; a call answers with the object it ran on.
+    async fn slow_worlds() -> (CdpSession, std::sync::Arc<AtomicU64>) {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::WebSocketStream;
+        use tokio_tungstenite::tungstenite::{Message, protocol::Role};
+        let (near, far) = tokio::io::duplex(1 << 20);
+        let client = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
+        let browser = WebSocketStream::from_raw_socket(far, Role::Server, None).await;
+        let (mut to_client, mut from_client) = browser.split();
+        let (out, mut replies) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        tokio::spawn(async move {
+            while let Some(reply) = replies.recv().await {
+                let text = Message::Text(reply.to_string().into());
+                if to_client.send(text).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let worlds = std::sync::Arc::new(AtomicU64::new(0));
+        let made = worlds.clone();
+        tokio::spawn(async move {
+            while let Some(Ok(Message::Text(text))) = from_client.next().await {
+                let request: Value = serde_json::from_str(text.as_str()).unwrap();
+                let (out, made) = (out.clone(), made.clone());
+                tokio::spawn(async move {
+                    let params = &request["params"];
+                    let result = match request["method"].as_str().unwrap_or("") {
+                        "Page.getFrameTree" => {
+                            json!({"frameTree": {"frame": {"id": "F", "loaderId": "L"}}})
+                        }
+                        "Page.createIsolatedWorld" => {
+                            let context = made.fetch_add(1, Ordering::SeqCst) + 1;
+                            tokio::time::sleep(Duration::from_millis(30)).await;
+                            json!({"executionContextId": context})
+                        }
+                        "Runtime.evaluate" => {
+                            json!({"result": {"objectId": format!("global-{}", params["contextId"])}})
+                        }
+                        "Runtime.callFunctionOn" => {
+                            json!({"result": {"value": params["objectId"]}})
+                        }
+                        _ => json!({}),
+                    };
+                    let _ = out.send(json!({"id": request["id"], "result": result}));
+                });
+            }
+        });
+        let client = super::super::CdpClient::from_socket(client).unwrap();
+        (CdpSession::root(client).reading_apart(), worlds)
+    }
+
+    #[tokio::test]
+    async fn concurrent_first_calls_share_one_world() {
+        let (cdp, worlds) = slow_worlds().await;
+        let call = || evaluate_strict(&cdp, "1", false, true, Duration::from_secs(5));
+        let (a, b, c) = tokio::join!(call(), call(), call());
+        let ran_on: Vec<Value> = [a, b, c]
+            .into_iter()
+            .map(|reply| reply.unwrap()["result"]["value"].clone())
+            .collect();
+        assert_eq!(worlds.load(Ordering::SeqCst), 1);
+        assert!(ran_on.iter().all(|on| *on == ran_on[0]), "{ran_on:?}");
     }
 }

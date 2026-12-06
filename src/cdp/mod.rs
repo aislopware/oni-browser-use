@@ -18,7 +18,7 @@ pub mod discovery;
 #[cfg(test)]
 pub(crate) mod fake_jar;
 pub mod protocol;
-mod reader;
+pub(crate) mod reader;
 pub mod session;
 
 pub use client::CdpClient;

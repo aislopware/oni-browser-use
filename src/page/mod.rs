@@ -40,9 +40,9 @@ use std::time::Duration;
 
 pub use model::{LivePageModel, PageDelta, PageElement, RefSnapshot};
 pub use perception::{
-    PageCapture, RawElement, capture, capture_content, detect_block, dismiss_consent,
+    PageCapture, RawElement, WaitUntil, capture, capture_content, detect_block, dismiss_consent,
     dismiss_consent_with_stored, re_settle, wait_for_load, wait_for_settle,
-    wait_for_settle_with_network,
+    wait_for_settle_with_network, wait_until,
 };
 pub use refs::{RefEntry, StateChange, StateProbe};
 
@@ -96,6 +96,17 @@ pub struct DialogExpect {
     /// makes the expectation stop matching (it must not answer a foreign
     /// origin's dialog).
     pub origin: Option<String>,
+}
+
+/// A standing dialog answer (`obu data`'s `dialog.policy`), applied to every
+/// alert, confirm and prompt no armed expectation matched. `beforeunload`
+/// keeps its default (accept): the driver issued that navigation, and
+/// cancelling it would block it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogPolicy {
+    pub accept: bool,
+    /// Typed into an accepted prompt().
+    pub prompt_text: Option<String>,
 }
 
 /// Origin (scheme://authority) of an http(s) URL; None for other schemes
@@ -183,6 +194,9 @@ pub struct Page {
     dialogs: Arc<Mutex<Vec<DialogInfo>>>,
     /// Armed one-use dialog expectation (G03), shared with the dialog task.
     dialog_expect: Arc<Mutex<Option<DialogExpect>>>,
+    /// Standing answer for dialogs no expectation matched (`obu data`'s
+    /// `dialog.policy`). `None` keeps the safe defaults.
+    dialog_policy: Arc<Mutex<Option<DialogPolicy>>>,
     /// Handle to the dialog-handler background task. Aborted on Drop so the
     /// task's CdpClient clone is released, allowing the connection to close.
     dialog_task: Option<tokio::task::JoinHandle<()>>,
@@ -773,6 +787,19 @@ impl Page {
     /// Borrow the CDP client (for MCP server navigate).
     pub fn cdp_ref(&self) -> &CdpSession {
         &self.cdp
+    }
+
+    /// Mark an action in flight for as long as the returned guard lives: the
+    /// idle hum stays still and pacing measures from its end. For input sent
+    /// outside `Page`'s own methods (`obu data`'s `perform`).
+    pub(crate) fn busy(&self) -> impl Drop + Send + use<> {
+        BusyGuard::new(&self.is_busy, &self.last_action_epoch)
+    }
+
+    /// The debug endpoint this page was found on (`host:port` plus any
+    /// `OBU_ENDPOINT_PATH` prefix): where its sibling tabs are listed.
+    pub(crate) fn base(&self) -> &str {
+        &self.base
     }
 
     /// Has the browser connection been closed (Chrome died)?

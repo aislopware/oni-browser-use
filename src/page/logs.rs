@@ -188,6 +188,18 @@ impl Page {
             .unwrap_or_default()
     }
 
+    /// The dialog queue itself, for a caller that reads it without holding
+    /// the page (`obu data`'s `perform`).
+    pub(crate) fn dialog_log(&self) -> Arc<Mutex<Vec<DialogInfo>>> {
+        self.dialogs.clone()
+    }
+
+    /// The standing dialog answer (see [`DialogPolicy`]), shared with the
+    /// dialog task, so `obu data` sets it without holding the page.
+    pub(crate) fn dialog_policy(&self) -> Arc<Mutex<Option<DialogPolicy>>> {
+        self.dialog_policy.clone()
+    }
+
     /// Arm the one-use dialog expectation (G03); returns the previous one
     /// when it was still armed (replaced unused).
     pub fn set_dialog_expect(&self, exp: DialogExpect) -> Option<DialogExpect> {

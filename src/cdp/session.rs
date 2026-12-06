@@ -119,6 +119,11 @@ impl CdpSession {
         self.reader.as_ref().is_some_and(|r| r.apart())
     }
 
+    /// This handle's reader world, when it reads apart from the page.
+    pub(super) fn reader(&self) -> Option<&Reader> {
+        self.reader.as_deref()
+    }
+
     /// A handle on the same session whose `Runtime.evaluate` runs in the
     /// page's own world — for what must see the page's JavaScript: the
     /// agent's `eval`, a site adapter calling the page's API, a stealth
