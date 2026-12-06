@@ -1702,3 +1702,22 @@ fn content_frame_over_a_cross_origin_frame_matches_nothing() {
     );
     assert_eq!(seen["total"], 0, "{seen}");
 }
+
+// ---------------------------------------------------------------------------
+// The final review's cases
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_locator_the_page_rejects_keeps_its_code() {
+    let Some(browser) = Browser::start() else {
+        return;
+    };
+    let site = Site::serve(&[("/", r#"<!doctype html><title>t</title><p>p</p>"#)]);
+    let obu = Obu::attached(&browser);
+    obu.goto(&site.url("/"));
+    let error = obu.err(
+        "observe",
+        json!({ "expr": { "steps": [{ "k": "css", "selector": "p[[" }] }, "waitMs": 0 }),
+    );
+    assert_eq!(data_code(&error), "BAD_LOCATOR", "{error}");
+}

@@ -141,7 +141,8 @@ impl DataError {
 
 /// A page matcher answer: a refusal (nothing was dispatched) or a page-side
 /// argument error become errors, anything else is the result. A locator the
-/// matcher rejects is the host's argument error, named as such.
+/// matcher rejects keeps its own `BAD_LOCATOR` code: the host tells the
+/// script to fix the locator, not its arguments.
 pub(super) fn page_result(value: Value) -> std::result::Result<Value, DataError> {
     if let Some(error) = value.get("error") {
         let code = error
@@ -152,12 +153,12 @@ pub(super) fn page_result(value: Value) -> std::result::Result<Value, DataError>
             .get("detail")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let detail = if code == "BAD_LOCATOR" {
-            format!("bad locator: {detail}")
-        } else {
-            detail.to_string()
-        };
-        return Err(DataError::bad_argument(detail.clone()).with_detail(detail));
+        if code == "BAD_LOCATOR" {
+            return Err(
+                DataError::new("BAD_LOCATOR", format!("bad locator: {detail}")).with_detail(detail),
+            );
+        }
+        return Err(DataError::bad_argument(detail).with_detail(detail));
     }
     if let Some(code) = value.get("refusal").and_then(Value::as_str) {
         let mut e = DataError::new(code, refusal_message(code));
@@ -249,8 +250,12 @@ mod tests {
         assert_eq!(wire["data"]["by"], "div#veil");
         let locator =
             page_result(json!({"error": {"code": "BAD_LOCATOR", "detail": "empty"}})).unwrap_err();
-        assert_eq!(locator.code, "BAD_ARGUMENT");
-        assert_eq!(locator.detail.as_deref(), Some("bad locator: empty"));
+        assert_eq!(locator.code, "BAD_LOCATOR");
+        assert_eq!(locator.detail.as_deref(), Some("empty"));
+        let argument =
+            page_result(json!({"error": {"code": "BAD_ARGUMENT", "detail": "not a <select>"}}))
+                .unwrap_err();
+        assert_eq!(argument.code, "BAD_ARGUMENT");
         let ok = json!({"rev": "r1", "total": 0, "nodes": []});
         assert_eq!(page_result(ok.clone()).unwrap(), ok);
     }
