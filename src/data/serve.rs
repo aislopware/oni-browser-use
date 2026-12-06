@@ -9,7 +9,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
-use super::proto::{DataError, FRAME_CAP, response, rpc_error, string_param};
+use super::proto::{DataError, Dispatched, FRAME_CAP, response, rpc_error, string_param};
 use super::session::Session;
 use super::{PROTOCOL, observe, obu_call, page_ops, perform};
 use crate::error::Result;
@@ -231,10 +231,10 @@ async fn handle(
             Ok(json!({}))
         }
         "observe" => observe::observe(session, params, cancel).await,
-        "perform" => perform::perform(session, params).await,
+        "perform" => perform::perform(session, params, cancel).await,
         "read" => perform::read(session, params).await,
-        "keyboard" => perform::keyboard(session, params).await,
-        "navigate" => page_ops::navigate(session, params).await,
+        "keyboard" => perform::keyboard(session, params, cancel).await,
+        "navigate" => page_ops::navigate(session, params, cancel).await,
         "tabs.list" => page_ops::tabs_list(session).await,
         "tabs.open" => page_ops::tabs_open(session, params).await,
         "tabs.close" => page_ops::tabs_close(session, params).await,
@@ -242,5 +242,31 @@ async fn handle(
         "screenshot" => page_ops::screenshot(session, params).await,
         "obu.call" => obu_call::obu_call(session, params).await,
         _ => Err(DataError::bad_argument(format!("unknown method {method}"))),
+    }
+}
+
+/// Resolves once the request's cancel flag is set; never when the request
+/// ends without one.
+pub(super) async fn cancelled(cancel: &mut watch::Receiver<bool>) {
+    if cancel.wait_for(|c| *c).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// `work`, unless the request is cancelled first: then `CANCELLED`, with
+/// `dispatched` saying whether input may have reached the page before.
+/// Only for waits that are safe to drop: never between a press and its
+/// release.
+pub(super) async fn unless_cancelled<T>(
+    cancel: &mut watch::Receiver<bool>,
+    dispatched: Dispatched,
+    work: impl std::future::Future<Output = std::result::Result<T, DataError>>,
+) -> std::result::Result<T, DataError> {
+    tokio::select! {
+        biased;
+        () = cancelled(cancel) => {
+            Err(DataError::new("CANCELLED", "the request was cancelled").dispatched(dispatched))
+        }
+        out = work => out,
     }
 }

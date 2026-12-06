@@ -4,8 +4,10 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use super::proto::{DataError, Dispatched, opt_string_param, string_param};
+use super::serve::unless_cancelled;
 use super::session::Session;
 use crate::cdp::CdpSession;
 use crate::page::{DialogPolicy, Page, WaitUntil};
@@ -13,7 +15,13 @@ use crate::page::{DialogPolicy, Page, WaitUntil};
 /// How long a history move or reload waits for the new document.
 const LOAD_WAIT: Duration = Duration::from_secs(10);
 
-pub(super) async fn navigate(session: &Session, params: &Value) -> Result<Value, DataError> {
+/// A cancel stops it while it waits for the tab (nothing sent) or for the
+/// new document (the navigation may have started).
+pub(super) async fn navigate(
+    session: &Session,
+    params: &Value,
+    mut cancel: watch::Receiver<bool>,
+) -> Result<Value, DataError> {
     let tab = opt_string_param(params, "tab")?;
     let kind = string_param(params, "kind")?;
     let url = opt_string_param(params, "url")?;
@@ -40,16 +48,22 @@ pub(super) async fn navigate(session: &Session, params: &Value) -> Result<Value,
         }
     };
     let tab = session.tab(tab).await?;
-    let mut page = tab.page.lock().await;
+    let mut page = unless_cancelled(&mut cancel, Dispatched::No, async {
+        Ok(tab.page.lock().await)
+    })
+    .await?;
     let _ = tab.take_dialog();
     let _ = page.drain_ambient();
-    let moved = match (kind, goto) {
-        // `goto` always loads, the current URL included (Playwright's
-        // `page.goto` does), so it is never answered from the old document.
-        (_, Some(url)) => page.navigate_forced(url, until).await.map(|_| ()),
-        ("reload", _) => reload(&mut page, until).await,
-        (_, None) => history(&mut page, if kind == "back" { -1 } else { 1 }, until).await,
-    };
+    let moved = unless_cancelled(&mut cancel, Dispatched::Unknown, async {
+        Ok(match (kind, goto) {
+            // `goto` always loads, the current URL included (Playwright's
+            // `page.goto` does), so it is never answered from the old document.
+            (_, Some(url)) => page.navigate_forced(url, until).await.map(|_| ()),
+            ("reload", _) => reload(&mut page, until).await,
+            (_, None) => history(&mut page, if kind == "back" { -1 } else { 1 }, until).await,
+        })
+    })
+    .await?;
     let dialog = tab.take_dialog();
     if let Err(e) = moved {
         let mut out = DataError::from_obu(&e, Dispatched::Unknown);

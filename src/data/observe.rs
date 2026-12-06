@@ -18,6 +18,7 @@ use tokio::sync::watch;
 
 use super::matcher::CallError;
 use super::proto::{DataError, opt_string_param, page_result};
+use super::serve::cancelled;
 use super::session::Session;
 
 /// The longest wait one request may ask for.
@@ -88,12 +89,4 @@ pub(super) async fn observe(
         "NAVIGATION_FAILED",
         "the page kept navigating while it was observed",
     ))
-}
-
-/// Resolves once the request's cancel flag is set; never when the request
-/// ends without one.
-async fn cancelled(cancel: &mut watch::Receiver<bool>) {
-    if cancel.wait_for(|c| *c).await.is_err() {
-        std::future::pending::<()>().await;
-    }
 }

@@ -13,9 +13,11 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use super::matcher::CallError;
 use super::proto::{DataError, Dispatched, opt_string_param, page_result, string_param};
+use super::serve::{cancelled, unless_cancelled};
 use super::session::Session;
 use super::tabs::Tab;
 use crate::action::input::{
@@ -179,28 +181,43 @@ fn valid_key(key: &str) -> bool {
         })
 }
 
-pub(super) async fn perform(session: &Session, params: &Value) -> Result<Value, DataError> {
+/// A cancel stops it while it waits for the tab, checks the target, or
+/// between typed characters; a mouse gesture, once started, ends first.
+pub(super) async fn perform(
+    session: &Session,
+    params: &Value,
+    mut cancel: watch::Receiver<bool>,
+) -> Result<Value, DataError> {
     let tab = opt_string_param(params, "tab")?;
     let h = string_param(params, "h")?;
     let action = string_param(params, "action")?;
     let act = parse_act(action, params.get("args").unwrap_or(&Value::Null))?;
     let tab = session.tab(tab).await?;
     // One action at a time per tab, with the idle hum held still.
-    let page = tab.page.lock().await;
+    let page = unless_cancelled(&mut cancel, Dispatched::No, async {
+        Ok(tab.page.lock().await)
+    })
+    .await?;
     let _busy = page.busy();
     let _ = tab.take_dialog();
 
-    if let Act::Check(want) = act
-        && checked(session, &tab, h).await? == want
-    {
+    let already = unless_cancelled(&mut cancel, Dispatched::No, async {
+        match &act {
+            Act::Check(want) if checked(session, &tab, h).await? == *want => Ok(Some(*want)),
+            _ => Ok(None),
+        }
+    })
+    .await?;
+    if let Some(want) = already {
         return Ok(json!({ "readback": want }));
     }
-    let probe = probe(session, &tab, h, action).await?;
+    let probe =
+        unless_cancelled(&mut cancel, Dispatched::No, probe(session, &tab, h, action)).await?;
     if act == Act::Scroll {
         return Ok(json!({}));
     }
     let watch = NavWatch::start(&tab.cdp).await;
-    let readback = dispatch(session, &tab, h, &act, &probe).await?;
+    let readback = dispatch(session, &tab, h, &act, &probe, &mut cancel).await?;
     let navigated = watch.navigated(NAVIGATION_WINDOW).await;
     drop(page);
     let mut out = json!({});
@@ -296,6 +313,7 @@ async fn dispatch(
     h: &str,
     act: &Act,
     probe: &Probe,
+    cancel: &mut watch::Receiver<bool>,
 ) -> Result<Option<Value>, DataError> {
     let cdp = &tab.cdp;
     match act {
@@ -354,7 +372,7 @@ async fn dispatch(
         }
         Act::Type { text, delay } => {
             focus(session, tab, h).await?;
-            type_chars(cdp, text, *delay).await?;
+            type_chars(cdp, text, *delay, cancel).await?;
             Ok(None)
         }
         Act::Press(key) => {
@@ -509,12 +527,28 @@ async fn select_all(cdp: &CdpSession) -> crate::error::Result<()> {
 /// One key press per character: printable ASCII through `dispatch_key`
 /// (Shift where the US layout needs it), newline and tab as their keys, and
 /// anything else as an IME-style commit. `delay` is waited between keys.
-async fn type_chars(cdp: &CdpSession, text: &str, delay: Duration) -> Result<(), DataError> {
+/// A cancel stops it between keys.
+async fn type_chars(
+    cdp: &CdpSession,
+    text: &str,
+    delay: Duration,
+    cancel: &mut watch::Receiver<bool>,
+) -> Result<(), DataError> {
     let mut sent = false;
     let chars: Vec<char> = text.chars().collect();
+    let stopped = |sent: bool| {
+        DataError::new("CANCELLED", "typing was cancelled").dispatched(if sent {
+            Dispatched::Unknown
+        } else {
+            Dispatched::No
+        })
+    };
     for (i, &ch) in chars.iter().enumerate() {
         if ch == '\r' && chars.get(i + 1) == Some(&'\n') {
             continue;
+        }
+        if *cancel.borrow() {
+            return Err(stopped(sent));
         }
         let result = match ch {
             '\n' | '\r' => dispatch_key(cdp, "Enter").await,
@@ -534,7 +568,11 @@ async fn type_chars(cdp: &CdpSession, text: &str, delay: Duration) -> Result<(),
         }
         sent = true;
         if !delay.is_zero() && i + 1 < chars.len() {
-            tokio::time::sleep(delay).await;
+            tokio::select! {
+                biased;
+                () = cancelled(cancel) => return Err(stopped(sent)),
+                () = tokio::time::sleep(delay) => {}
+            }
         }
     }
     Ok(())
@@ -674,7 +712,11 @@ pub(super) async fn read(session: &Session, params: &Value) -> Result<Value, Dat
 }
 
 /// `keyboard`: keys to whatever has focus, with no target.
-pub(super) async fn keyboard(session: &Session, params: &Value) -> Result<Value, DataError> {
+pub(super) async fn keyboard(
+    session: &Session,
+    params: &Value,
+    mut cancel: watch::Receiver<bool>,
+) -> Result<Value, DataError> {
     let tab = opt_string_param(params, "tab")?;
     let op = string_param(params, "op")?;
     let key = opt_string_param(params, "key")?;
@@ -706,12 +748,17 @@ pub(super) async fn keyboard(session: &Session, params: &Value) -> Result<Value,
         }
     };
     let tab = session.tab(tab).await?;
-    let page = tab.page.lock().await;
+    let page = unless_cancelled(&mut cancel, Dispatched::No, async {
+        Ok(tab.page.lock().await)
+    })
+    .await?;
     let _busy = page.busy();
     let cdp = &tab.cdp;
     match (op, single) {
         ("press", _) => keys(|| dispatch_key(cdp, key.unwrap_or_default())).await?,
-        ("type", _) => type_chars(cdp, text.unwrap_or_default(), Duration::ZERO).await?,
+        ("type", _) => {
+            type_chars(cdp, text.unwrap_or_default(), Duration::ZERO, &mut cancel).await?;
+        }
         (_, Some(k)) => {
             let held = tab.modifiers.load(Ordering::Relaxed);
             let down = op == "down";

@@ -1708,6 +1708,42 @@ fn content_frame_over_a_cross_origin_frame_matches_nothing() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn cancel_stops_press_sequentially_between_keys() {
+    let Some(browser) = Browser::start() else {
+        return;
+    };
+    let site = Site::serve(&[("/", r#"<!doctype html><title>t</title><input id="i">"#)]);
+    let obu = Obu::attached(&browser);
+    obu.goto(&site.url("/"));
+    let h = obu.handle("#i");
+    let typing = obu.send(
+        "perform",
+        json!({
+            "h": h, "action": "pressSequentially",
+            "args": { "text": "abcdefghij", "delay": 1000 },
+        }),
+    );
+    std::thread::sleep(Duration::from_millis(1500));
+    // A reload queued behind the typing gives up its wait for the tab.
+    let reload = obu.send("navigate", json!({ "kind": "reload" }));
+    std::thread::sleep(Duration::from_millis(300));
+    obu.notify("$/cancelRequest", json!({ "id": reload }));
+    let reply = obu.wait(reload, Duration::from_secs(5));
+    assert_eq!(data_code(&reply["error"]), "CANCELLED", "{reply}");
+    assert_eq!(reply["error"]["data"]["dispatched"], "no", "{reply}");
+    let started = Instant::now();
+    obu.notify("$/cancelRequest", json!({ "id": typing }));
+    let reply = obu.wait(typing, Duration::from_secs(10));
+    assert_eq!(data_code(&reply["error"]), "CANCELLED", "{reply}");
+    assert_eq!(reply["error"]["data"]["dispatched"], "unknown", "{reply}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    let typed = obu.eval("document.getElementById('i').value");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(obu.eval("document.getElementById('i').value"), typed);
+    assert!(typed.as_str().is_some_and(|t| t.len() < 10), "{typed}");
+}
+
+#[test]
 fn a_locator_the_page_rejects_keeps_its_code() {
     let Some(browser) = Browser::start() else {
         return;
