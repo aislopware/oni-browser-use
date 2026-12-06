@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.15.0] - 2026-12-06
+
 ### Added
 - `obu data` serves newline-delimited JSON-RPC 2.0 on stdio (protocol 1) for host code that drives the browser itself: `hello`, `matcher.load`, `observe`, `perform`, `read`, `keyboard`, `navigate`, `tabs.list`/`open`/`close`, `dialog.policy`, `screenshot` and `obu.call`. The host's page matcher runs only in obu's isolated world, never in the page's. `perform` checks its target first and sends no input when the target is stale, moving, disabled or covered. Errors say whether input was dispatched and carry the browser's own error code. The MCP tools are unchanged.
 - `obu data` locators reach same-origin frames through an explicit `contentFrame()` step; the click target is hit-tested inside its own frame, every enclosing frame must be uncovered, and the press lands on the point that was tested, inside the part of a partly shown target that is visible.
@@ -2401,7 +2403,8 @@ Pre-release. Hardening pass complete, CLI update pending.
 - Fill only handled text fields (auto-detect type)
 - Multi-tab hang (5s timeout on Input events, 3s on Target.getTargets)
 
-[Unreleased]: https://github.com/aislopware/oni-browser-use/compare/v4.14.0...HEAD
+[Unreleased]: https://github.com/aislopware/oni-browser-use/compare/v4.15.0...HEAD
+[4.15.0]: https://github.com/aislopware/oni-browser-use/releases/tag/v4.15.0
 [4.14.0]: https://github.com/aislopware/oni-browser-use/releases/tag/v4.14.0
 [4.13.0]: https://github.com/aislopware/oni-browser-use/releases/tag/v4.13.0
 [4.12.0]: https://github.com/aislopware/oni-browser-use/releases/tag/v4.12.0
