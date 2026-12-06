@@ -1903,3 +1903,29 @@ fn logins_are_saved_after_the_first_tab_closed() {
         .unwrap_or_default();
     assert!(saved.contains("kept"), "logins: {saved:?}");
 }
+
+#[cfg(unix)]
+#[test]
+fn screenshots_are_the_owners_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(browser) = Browser::start() else {
+        return;
+    };
+    let site = Site::serve(&[("/", r#"<!doctype html><title>t</title><p>p</p>"#)]);
+    let obu = Obu::attached(&browser);
+    obu.goto(&site.url("/"));
+    let dir = Scratch::new("shots");
+    let path = dir.0.join("page.png");
+    obu.ok(
+        "screenshot",
+        json!({ "path": path.to_string_lossy(), "format": "png" }),
+    );
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "{mode:o}");
+    let leftovers: Vec<_> = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path() != path)
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}

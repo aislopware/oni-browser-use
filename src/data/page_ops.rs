@@ -358,7 +358,9 @@ pub(super) async fn screenshot(session: &Session, params: &Value) -> Result<Valu
         .ok_or_else(|| DataError::new("DRIVER_ERROR", "the screenshot came back empty"))?;
     let (width, height) = image_size(&bytes)
         .ok_or_else(|| DataError::new("DRIVER_ERROR", "the screenshot is not a PNG or JPEG"))?;
-    write_file(&path, &bytes).map_err(|e| {
+    // Owner-only, through a temp file of its own renamed over `path`: a
+    // failed write never leaves half an image, and two at once never meet.
+    crate::platform::secure_write_file(&path, &bytes).map_err(|e| {
         DataError::new(
             "DRIVER_ERROR",
             format!("screenshot not saved to {}: {e}", path.display()),
@@ -402,16 +404,6 @@ async fn element_box(
     let b = value.get("value").cloned().unwrap_or(Value::Null);
     let n = |k: &str| b.get(k).and_then(Value::as_f64).unwrap_or(0.0);
     Ok([n("x"), n("y"), n("width"), n("height")])
-}
-
-/// Written beside the target and renamed over it, so a failed write never
-/// leaves half an image at `path`.
-fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    let partial = path.with_extension(format!("part-{}", std::process::id()));
-    std::fs::write(&partial, bytes)?;
-    std::fs::rename(&partial, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&partial);
-    })
 }
 
 /// Pixel size from a PNG `IHDR` or a JPEG start-of-frame marker.
