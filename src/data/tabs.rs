@@ -197,14 +197,26 @@ impl Tabs {
         Ok(tab)
     }
 
-    /// A tab is closed: forget it, and move the working tab off it.
-    pub(super) fn forget(&mut self, id: &str, listed: &[TargetInfo]) {
-        self.pages.remove(id);
+    /// A tab is closed: forget it, and move the working tab off it. The lead
+    /// (new tabs open from it, logins are saved through it) moves to the
+    /// working tab; with no tab left there is none, as after the browser went.
+    pub(super) async fn forget(&mut self, id: &str, listed: &[TargetInfo]) {
+        let closed = self.pages.remove(id);
         let rest: Vec<TargetInfo> = listed.iter().filter(|t| t.id != id).cloned().collect();
         if self.active.as_deref() == Some(id) {
             self.active = None;
         }
         self.refresh(&rest);
+        let lead_closed = match (&self.lead, &closed) {
+            (Some(lead), Some(closed)) => Arc::ptr_eq(lead, closed),
+            _ => false,
+        };
+        if lead_closed {
+            self.lead = match self.active.clone() {
+                Some(active) => self.attach(&active, &rest).await.ok(),
+                None => None,
+            };
+        }
     }
 
     /// A live connection to send a browser-wide command (`Target.*`) on.

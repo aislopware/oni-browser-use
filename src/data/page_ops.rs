@@ -523,7 +523,7 @@ pub(super) async fn tabs_close(session: &Session, params: &Value) -> Result<Valu
     conn.send("Target.closeTarget", Some(json!({ "targetId": id })))
         .await
         .map_err(|e| DataError::from_obu(&e, Dispatched::No))?;
-    tabs.forget(id, &listed);
+    tabs.forget(id, &listed).await;
     Ok(json!({}))
 }
 

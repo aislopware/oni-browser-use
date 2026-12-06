@@ -1843,3 +1843,63 @@ fn a_locator_the_page_rejects_keeps_its_code() {
     );
     assert_eq!(data_code(&error), "BAD_LOCATOR", "{error}");
 }
+
+#[cfg(unix)]
+#[test]
+fn logins_are_saved_after_the_first_tab_closed() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(browser) = Browser::start() else {
+        return;
+    };
+    let site = Site::serve(&[(
+        "/",
+        r#"<!doctype html><title>login</title>
+        <script>document.cookie = "sid=kept; max-age=3600; path=/"</script>"#,
+    )]);
+    let wrapper = Scratch::new("wrapper");
+    let script = wrapper.0.join("headless-browser");
+    let real = find_browser().unwrap();
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nexec '{}' --headless=new \"$@\"\n",
+            real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    drop(browser);
+    let _slot = Slot::take();
+    // A home that outlives obu: the logins are written as it shuts down.
+    let home = Scratch::new("logins-home");
+    {
+        let obu = Obu::spawn(
+            &[],
+            &[
+                ("CHROME_PATH", script.to_str().unwrap()),
+                ("OBU_HOME", home.0.to_str().unwrap()),
+            ],
+        );
+        obu.load_matcher();
+        let start = active_ids(&tabs(&obu))[0].clone();
+        let second = obu.ok("tabs.open", json!({}))["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        obu.ok(
+            "navigate",
+            json!({ "tab": second, "kind": "goto", "url": site.url("/") }),
+        );
+        obu.ok("tabs.close", json!({ "id": start }));
+        // Tabs still open from the tab that is left.
+        obu.ok("tabs.open", json!({}));
+    }
+    let saved = std::fs::read_dir(&home.0)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path().join("logins.json"))
+        .chain([home.0.join("logins.json")])
+        .find_map(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_default();
+    assert!(saved.contains("kept"), "logins: {saved:?}");
+}
