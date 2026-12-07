@@ -4,11 +4,10 @@
 #
 # It edits versions, promotes the CHANGELOG, commits and tags. It builds
 # NOTHING and runs NO test — the tag is the input to .github/workflows/
-# release.yml, which runs the gate and builds every artifact on native
-# runners in parallel. Long local verification is what this replaces.
+# release.yml, which runs the gate and builds every artifact in parallel.
+# Long local verification is what this replaces.
 # `--push` pushes the tag and starts that workflow for it: a tag push alone
-# starts nothing, because the Mac that builds for macOS takes hand-started
-# runs only.
+# starts nothing.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

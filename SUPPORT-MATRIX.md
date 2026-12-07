@@ -8,7 +8,7 @@ Verification coverage by platform, browser engine and instrument, as the workflo
 |---|---|---|
 | Linux x86_64 | `fmt`, rename check, `clippy --release --all-targets -D warnings`, `cargo test --profile gate`, MSRV check | glibc `2.28` `zigbuild` + ABI check + binary smoke in `release.yml`; parallel Chrome suite in `probes.yml` |
 | Linux ARM64 | Cross `clippy --all-targets -D warnings` (`zig cc`) | Not built by `release.yml`; no binary published, no browser runtime in CI |
-| macOS Apple Silicon (`darwin-arm64`) | Cross `clippy --all-targets -D warnings` | Native release binary in `release.yml`, built on a hosted `macos-26` runner, where the release gate also runs native `cargo check --all-targets`, unit tests (`--lib`) and `cargo build --release` |
+| macOS Apple Silicon (`darwin-arm64`) | Cross `clippy --all-targets -D warnings` | `zigbuild` cross-built on Linux in `release.yml`; the Mach-O is checked there (arm64 executable, ad-hoc code signature, only `/usr/lib` libraries). No Mac runs it in CI |
 | macOS Intel (`darwin-x64`) | Cross `clippy --all-targets -D warnings` | Not built by `release.yml`; no binary published |
 | Windows x86_64 | Cross `clippy --all-targets -D warnings` + native check, unit tests (`--lib`), and `cargo build --release` (`+crt-static`, PE `VERSIONINFO` checked) on `windows-latest` | Native MSVC binary (`+crt-static`, PE `VERSIONINFO` + `asInvoker` manifest) in `release.yml`, run on `windows-latest` (`--version`, `obu audit` with the runner's Chrome) before publishing |
 | Android (`aarch64-linux-android`) | Source compile check (`ci.yml` NDK job) | Source-level `cfg` guard only; no binary published and no runtime claim |

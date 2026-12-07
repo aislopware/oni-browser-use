@@ -2,7 +2,7 @@ name: Gate
 
 # The one blocking gate, callable from CI and from the tag-driven release.
 # Three jobs run in PARALLEL: the Linux lint+test suite, a compile/lint check
-# for every other published target, and a native macOS/Windows build+unit
+# for every other published target, and a native Windows build+unit
 # check. All of it finishes in ~5–7 minutes of wall clock, and every job uses
 # the same pinned toolchain as the developer machine (rust-toolchain.toml) —
 # a drifting `stable` is how two releases failed on lints the local clippy
@@ -14,10 +14,6 @@ on:
         description: "What to gate; the calling run's commit when empty"
         type: string
         default: ""
-      macos:
-        description: "Also build and test natively on macOS"
-        type: boolean
-        default: false
   workflow_dispatch:
 
 env:
@@ -107,19 +103,13 @@ jobs:
         # one target (`c_char` is unsigned on aarch64 Linux).
         run: cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
 
-  # Native compile, unit tests and a link of the shipped profile. The browser
-  # probes are NOT here: they are parallel jobs in probes.yml, so a slow or
-  # flaky browser step can never hold up a merge or a release gate.
-  #
-  # macOS runs for releases only: a push or a pull request gets the macOS
-  # compile check in `cross` and this job on Windows.
+  # Native Windows compile, unit tests and a link of the shipped profile. The
+  # browser probes are NOT here: they are parallel jobs in probes.yml, so a slow
+  # or flaky browser step can never hold up a merge or a release gate. macOS gets
+  # the compile check in `cross`; no job needs a Mac runner.
   native:
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(inputs.macos && '["macos-26", "windows-latest"]' || '["windows-latest"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -129,7 +119,7 @@ jobs:
           toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@v2
         with:
-          key: native-${{ matrix.os }}
+          key: native-windows-latest
       - name: Check (all targets)
         run: cargo check --locked --all-targets
       - name: Unit tests
@@ -138,11 +128,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${{ runner.os }}" == "Windows" ]]; then
-            RUSTFLAGS="-C target-feature=+crt-static" cargo build --release
-            ./target/release/obu.exe --version
-            product=$(powershell -NoProfile -Command "(Get-Item 'target/release/obu.exe').VersionInfo.ProductName" | tr -d '\r\n')
-            [[ "$product" == "Obu" ]] || { echo "ERROR: Windows PE ProductName is '$product', want 'Obu'" >&2; exit 1; }
-          else
-            cargo build --release
-          fi
+          RUSTFLAGS="-C target-feature=+crt-static" cargo build --release
+          ./target/release/obu.exe --version
+          product=$(powershell -NoProfile -Command "(Get-Item 'target/release/obu.exe').VersionInfo.ProductName" | tr -d '\r\n')
+          [[ "$product" == "Obu" ]] || { echo "ERROR: Windows PE ProductName is '$product', want 'Obu'" >&2; exit 1; }
