@@ -2,7 +2,8 @@ name: Release
 
 # Started by hand for a tag that is already pushed (scripts/release-prep.sh
 # --push does both). Every job works from that tag's tree: the artifacts are
-# built on native runners in PARALLEL, the fast gate must pass, and the public
+# built in PARALLEL (Linux and macOS cross-built on Linux with zig, Windows on
+# its own runner), the fast gate must pass, and the public
 # order is fixed — assets first, then npm (platforms before launcher), then
 # Latest last. Nothing is built on the developer machine.
 #
@@ -60,7 +61,6 @@ jobs:
     uses: ./.github/workflows/gate.yml
     with:
       ref: ${{ needs.plan.outputs.tag }}
-      macos: true
 
   build:
     needs: plan
@@ -82,11 +82,15 @@ jobs:
             asset: windows-x64
             legacy: windows-x86_64
             bin: target/x86_64-pc-windows-msvc/release/obu.exe
-          - os: macos-26
+          # obu links only libSystem (see reqwest in Cargo.toml), so zig needs no macOS SDK;
+          # its linker gives the binary the ad-hoc signature Apple silicon requires.
+          - os: ubuntu-latest
             target: aarch64-apple-darwin
+            zig_target: aarch64-apple-darwin
             asset: darwin-arm64
             legacy: macos-aarch64
             bin: target/aarch64-apple-darwin/release/obu
+            zig: true
     steps:
       - uses: actions/checkout@v7
         with:
@@ -118,6 +122,20 @@ jobs:
           else
             cargo build --release --target ${{ matrix.target }}
           fi
+      # No Mac runs the cross-built binary: hosted macOS arm64 runners are often
+      # short of capacity, and a natively built one fails the same window-size
+      # vectors on them. The checks stay on the bytes: an arm64 executable, the
+      # signature Apple silicon requires, and only system libraries.
+      - name: Check the Mach-O
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          set -euo pipefail
+          bin="${{ matrix.bin }}"
+          objdump=$(command -v llvm-objdump || find /usr/bin -name 'llvm-objdump-*' | sort -V | tail -1)
+          grep -q 'Mach-O 64-bit arm64 executable' <<< "$(file "$bin")" || { file "$bin"; exit 1; }
+          grep -q LC_CODE_SIGNATURE <<< "$("$objdump" --macho --private-headers "$bin")" || { echo "ERROR: $bin has no code signature" >&2; exit 1; }
+          libs=$("$objdump" --macho --dylibs-used "$bin" | tail -n +2 | awk '{print $1}')
+          if grep -v '^/usr/lib/' <<< "$libs"; then echo "ERROR: $bin links libraries outside /usr/lib" >&2; exit 1; fi
       - name: Package (binary, legacy name, checksums)
         shell: bash
         run: |

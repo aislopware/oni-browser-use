@@ -101,7 +101,7 @@ Use Conventional Commits (`feat:`, `fix:`, `stealth:`, `perf:`, `docs:`, `chore:
 
 ## Shipping
 
-Releases are maintainer work, so a PR leaves versions, `CHANGELOG.md` and tags alone. `scripts/release-prep.sh X.Y.Z --push` bumps the versions, promotes the changelog, commits, tags, pushes and starts `.github/workflows/release.yml`. A tag push alone starts no release, because the macOS runner accepts only hand-started runs. The workflow runs the gate, builds Linux x64, Windows x64 and macOS arm64, runs `obu audit` with the Windows binary on a Windows runner, and publishes the GitHub release; its npm job runs only when the repository variable `PUBLISH_NPM` is `true`. Do not build a release locally, bump a version by hand or re-tag; re-run a failed release with `workflow_dispatch` on the same tag.
+Releases are maintainer work, so a PR leaves versions, `CHANGELOG.md` and tags alone. `scripts/release-prep.sh X.Y.Z --push` bumps the versions, promotes the changelog, commits, tags, pushes and starts `.github/workflows/release.yml`. A tag push alone starts no release. The workflow runs the gate, builds Linux x64 and macOS arm64 on Linux with zig and Windows x64 on Windows, runs `obu audit` with the Windows binary on a Windows runner, and publishes the GitHub release; its npm job runs only when the repository variable `PUBLISH_NPM` is `true`. Do not build a release locally, bump a version by hand or re-tag; re-run a failed release with `workflow_dispatch` on the same tag.
 
 ## Merging upstream
 
