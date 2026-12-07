@@ -10,9 +10,7 @@ name: Release
 # x86_64 and macOS Apple Silicon: the npm job runs just where the repository
 # variable PUBLISH_NPM is "true", and is skipped here.
 #
-# macOS work runs on the organisation's own Mac, which accepts this workflow
-# on main, started by hand, and nothing else. That is why a tag push does not
-# start a release.
+# A release is started by hand; a tag push does not start one.
 on:
   workflow_dispatch:
     inputs:
@@ -84,8 +82,7 @@ jobs:
             asset: windows-x64
             legacy: windows-x86_64
             bin: target/x86_64-pc-windows-msvc/release/obu.exe
-          # The organisation's own Mac, by its runner label.
-          - os: onicode-ios
+          - os: macos-26
             target: aarch64-apple-darwin
             asset: darwin-arm64
             legacy: macos-aarch64
